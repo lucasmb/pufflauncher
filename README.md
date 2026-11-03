@@ -55,6 +55,11 @@ make help                            # test, race, vet, fmt-check, check, cross,
 fullscreen. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
 viewer. The pane on the right shows the selected game's cover, spine, info, and which media it has.
 
+**Mouse:** the wheel moves the selection (a row at a time; in the carousel, a box). Click selects, and a
+double-click plays. Drag the carousel to spin it. Right-click opens settings. In settings, hover and the
+wheel move between rows, a click changes a setting (on `‹ value ›`, the side you click picks the direction),
+✕ removes a folder, and right-click or a click outside the panel saves and closes.
+
 **Scraping:** in settings, order the providers (←→ on a provider moves it), pick "Scrape with" (all in order,
 or one), and turn on what to download: spines, manuals (PDF), video previews, and each of ScreenScraper's
 extra images. Manuals, videos, game info and the extras come from ScreenScraper only. Media is saved once
@@ -111,10 +116,12 @@ The API is documented at [screenscraper.fr/webapi2.php](https://www.screenscrape
 (`~/.cache/pufflauncher/` on Linux). `PUFFLAUNCHER_LOG=debug` also logs every web request. Everything is saved in the cache's `art` folder (`~/.cache/pufflauncher/art/` on Linux), named by
 the game's title without its version: `dig.png`, `dig-spine.png`, `dig-manual.pdf`, `dig-video.mp4`, `dig.json`.
 
-**Themes:** copy a folder from `internal/theme/builtin/` to `~/.config/pufflauncher/themes/<name>/` and edit
+**Themes:** see **[docs/THEMES.md](docs/THEMES.md)** for how to make one, with every setting. In short: copy a folder from `internal/theme/builtin/` to `~/.config/pufflauncher/themes/<name>/` and edit
 its `theme.toml`. Besides colors, fonts, images and the layout (`grid`, `spines`, `fronts` or `carousel`), the
 `[pane]` section places the info pane (`right`, `left`, `bottom` or `none`), sets its `size`, and picks which
 `sections` it shows, in order: `art`, `title`, `details`, `media`, `description`.
+A `[background]` section sets a picture behind everything (`image`, `fit` = cover/contain/stretch/tile/center,
+`dim`), and can show the selected game's own fan art or screenshot behind the shelf (`game_art`), cross-fading as you move.
 
 The `carousel` layout puts every game on a ring seen in perspective, and it wraps around, so there is no first
 or last game. ←/→ (or ↑/↓, the D-pad, the mouse wheel) turn it one box, PgUp/PgDn five, and a click turns the

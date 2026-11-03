@@ -55,6 +55,7 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 	r := a.px(ring.Radius) * bh / a.px(th.Shelf.BoxH)
 	dist := r * 1.8 // camera distance from the front of the ring
 	step := ring.Spacing * math.Pi / 180
+	a.carSlot = r * math.Sin(step)
 	mid := top + (avail-bh*(1+0.4*refl))/2 + bh*0.54 // eye height: the front box's centre
 	cx := (cx0 + cx1) / 2
 
@@ -153,8 +154,8 @@ func drawPanel(dst, img *ebiten.Image, cx, mid, dist, hh, x0, z0, x1, z1, bright
 	return
 }
 
-// updateCarousel turns the ring: ←/→ (and ↑/↓) one box, PgUp/PgDn five, the mouse wheel by
-// notches. It wraps around, so there is no first or last box. Home/End jump to the ends of the list.
+// updateCarousel turns the ring: ←/→ (and ↑/↓) one box, PgUp/PgDn five (the mouse is in
+// mouse.go). It wraps around, so there is no first or last box. Home/End jump to the ends of the list.
 func (a *app) updateCarousel(in nav) {
 	switch {
 	case in.right, in.down:
@@ -171,13 +172,5 @@ func (a *app) updateCarousel(in nav) {
 	case in.end:
 		a.sel = max(len(a.shown)-1, 0)
 		a.snapCarousel()
-	}
-	_, wy := ebiten.Wheel()
-	a.wheelAcc += wy
-	for ; a.wheelAcc >= 1; a.wheelAcc-- { // touchpads send fractions of a notch
-		a.spin(-1)
-	}
-	for ; a.wheelAcc <= -1; a.wheelAcc++ {
-		a.spin(1)
 	}
 }

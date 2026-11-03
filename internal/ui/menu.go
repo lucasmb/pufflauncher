@@ -243,6 +243,8 @@ func (a *app) updateMenu() {
 		r.ok()
 	case in.ok && r.step != nil:
 		r.step(1)
+	default:
+		a.menuMouse(rows, moveSel)
 	}
 }
 
@@ -250,6 +252,8 @@ func (a *app) updateEdit() {
 	m := &a.menu
 	m.buf += string(ebiten.AppendInputChars(nil))
 	switch {
+	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) || inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight):
+		m.editing = false // clicking away cancels the edit
 	case held(ebiten.KeyBackspace) && m.buf != "":
 		r := []rune(m.buf)
 		m.buf = string(r[:len(r)-1])
@@ -301,19 +305,89 @@ func completeDir(p string) string {
 	return pre
 }
 
+// menuGeom is where the settings panel and its rows are, shared by drawing and mouse input.
+type menuGeom struct{ px, pw, top, bottom, listTop, listBottom, lineH float64 }
+
+func (a *app) menuGeom() menuGeom {
+	th := a.th
+	pw := min(a.px(760), float64(a.w)-a.px(th.Pad*2))
+	top, bottom := a.px(th.Pad), float64(a.h)-a.px(th.Pad)
+	return menuGeom{px: (float64(a.w) - pw) / 2, pw: pw, top: top, bottom: bottom,
+		listTop: top + a.px(56), listBottom: bottom - a.px(70), lineH: a.px(th.FontSize * 2)}
+}
+
+// menuMouse: hovering selects a row, the wheel moves through rows, a click does what Enter
+// does (on a ‹ value ›, the half clicked picks the direction; on a folder, ✕ removes it), and a
+// click outside the panel or the right button saves and closes.
+func (a *app) menuMouse(rows []row, moveSel func(int)) {
+	m := &a.menu
+	_, wy := a.wheelSteps()
+	for ; wy > 0; wy-- {
+		moveSel(1)
+	}
+	for ; wy < 0; wy++ {
+		moveSel(-1)
+	}
+	g := a.menuGeom()
+	cx, cy := ebiten.CursorPosition()
+	x, y := float64(cx), float64(cy)
+	i := -1
+	if x >= g.px && x < g.px+g.pw && y >= g.listTop && y < g.listBottom {
+		if j := int((y - g.listTop + m.scroll) / g.lineH); j < len(rows) && !rows[j].header {
+			i = j
+		}
+	}
+	if a.cursorMoved() && i >= 0 {
+		m.sel = i
+	}
+	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+		a.closeMenu()
+		return
+	}
+	if !inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
+		return
+	}
+	if x < g.px || x >= g.px+g.pw || y < g.top || y >= g.bottom {
+		a.closeMenu()
+		return
+	}
+	if i < 0 {
+		return
+	}
+	m.sel = i
+	r := rows[i]
+	right := g.px + g.pw - a.px(24) // values are right-aligned here
+	switch {
+	case r.del != nil && x > right-a.px(40):
+		r.del()
+		m.sel = min(m.sel, len(a.menuRows())-1)
+	case r.isDir:
+		a.browse(r)
+	case r.edit != nil:
+		m.editing, m.editRow, m.err, m.buf = true, r, "", *r.edit
+	case r.ok != nil:
+		r.ok()
+	case r.step != nil:
+		vw, _ := measure(r.value, a.font)
+		if x > g.px+g.pw/2 && x < right-vw/2 {
+			r.step(-1) // left half of "‹ value ›"
+		} else {
+			r.step(1)
+		}
+	}
+}
+
 func (a *app) drawMenu(screen *ebiten.Image) {
 	th, m := a.th, &a.menu
 	rows := a.menuRows()
 	vector.FillRect(screen, 0, 0, float32(a.w), float32(a.h), dim(th.Bg, 0xd0), false)
 
-	pw := min(a.px(760), float64(a.w)-a.px(th.Pad*2))
-	px := (float64(a.w) - pw) / 2
-	top, bottom := a.px(th.Pad), float64(a.h)-a.px(th.Pad)
+	g := a.menuGeom()
+	pw, px, top, bottom := g.pw, g.px, g.top, g.bottom
 	vector.FillRect(screen, float32(px), float32(top), float32(pw), float32(bottom-top), th.Panel, false)
 	a.drawText(screen, "Settings", a.font, px+a.px(20), top+a.px(16), th.Accent)
 
-	lineH := a.px(th.FontSize * 2)
-	listTop, listBottom := top+a.px(56), bottom-a.px(70)
+	lineH, listTop, listBottom := g.lineH, g.listTop, g.listBottom
 	// keep the selected row in view
 	selY := float64(m.sel) * lineH
 	if selY < m.scroll {
@@ -336,6 +410,9 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 			vector.FillRect(clip, float32(px+a.px(10)), float32(y), float32(a.px(3)), float32(lineH-a.px(4)), th.Accent, false)
 		}
 		label, value := r.label, r.value
+		if r.del != nil && value == "" {
+			value = "✕" // click to remove
+		}
 		if m.editing && i == m.sel {
 			value = m.buf
 			if r.secret {

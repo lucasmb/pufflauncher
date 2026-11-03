@@ -29,6 +29,26 @@ func readNav() nav {
 	}
 }
 
+// wheelSteps turns wheel movement into whole notches, +1 being down / right. Touchpads send
+// fractions of a notch, so the rest carries over to the next frame.
+func (a *app) wheelSteps() (x, y int) {
+	wx, wy := ebiten.Wheel()
+	a.wheelX, a.wheelY = a.wheelX+wx, a.wheelY-wy
+	x, y = int(a.wheelX), int(a.wheelY) // toward zero
+	a.wheelX -= float64(x)
+	a.wheelY -= float64(y)
+	return x, y
+}
+
+// cursorMoved reports whether the mouse moved since the last call, so hovering only
+// takes over the selection when the mouse is actually being used.
+func (a *app) cursorMoved() bool {
+	x, y := ebiten.CursorPosition()
+	moved := x != a.cursor[0] || y != a.cursor[1]
+	a.cursor = [2]int{x, y}
+	return moved
+}
+
 // held reports a key press, auto-repeating while held.
 func held(k ebiten.Key) bool { return repeats(inpututil.KeyPressDuration(k)) }
 

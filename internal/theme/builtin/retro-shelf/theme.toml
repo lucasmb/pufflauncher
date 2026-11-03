@@ -23,8 +23,12 @@ spine_width = 34
 gap = 3
 plank_height = 22
 lift = 16
-# background = "wall.png"   # optional images, relative to this folder
-# plank = "plank.png"
+# plank = "plank.png"       # optional image, relative to this folder
+
+# [background]
+# image = "wall.png"        # optional picture behind everything, relative to this folder
+# fit = "tile"              # cover, contain, stretch, tile or center
+# dim = 0.3                 # darken it so text stays readable
 
 [effects]
 vignette = 0.55

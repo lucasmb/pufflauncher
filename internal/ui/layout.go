@@ -110,6 +110,9 @@ func (a *app) hit(cx, cy int) *hitRect {
 
 // animate eases the selected box open and the others closed. Caller holds a.mu.
 func (a *app) animate() {
+	if a.bgFade = math.Min(a.bgFade+0.06, 1); a.bgFade == 1 {
+		a.bgPrev = nil
+	}
 	a.carPos += (a.carTarget - a.carPos) * 0.18
 	if math.Abs(a.carTarget-a.carPos) < 0.001 {
 		a.carPos = a.carTarget
@@ -180,26 +183,67 @@ func (a *app) Draw(screen *ebiten.Image) {
 }
 
 func (a *app) drawBackground(dst *ebiten.Image) {
-	th := a.th
-	if a.bgImg != nil { // cover the window, keeping the image's aspect ratio
-		b := a.bgImg.Bounds()
-		s := math.Max(float64(a.w)/float64(b.Dx()), float64(a.h)/float64(b.Dy()))
-		op := &ebiten.DrawImageOptions{}
-		op.GeoM.Scale(s, s)
-		op.GeoM.Translate((float64(a.w)-float64(b.Dx())*s)/2, (float64(a.h)-float64(b.Dy())*s)/2)
-		op.Filter = ebiten.FilterLinear
-		dst.DrawImage(a.bgImg, op)
-		return
-	}
-	if !a.shelf() {
+	th, bg := a.th, a.th.Back
+	switch {
+	case a.bgImg != nil:
+		drawFit(dst, a.bgImg, bg.Fit, 1)
+	case a.shelf():
+		const bands = 48
+		bh := float64(a.h) / bands
+		for i := range bands {
+			vector.FillRect(dst, 0, float32(float64(i)*bh), float32(a.w), float32(bh+1), lerp(th.WallTop, th.Wall, float64(i)/(bands-1)), false)
+		}
+	default:
 		dst.Fill(th.Bg)
+	}
+	if len(bg.GameArt) > 0 && len(a.shown) > 0 {
+		if img := a.artFor(a.lib.Games[a.shown[a.sel]]).bg; img != a.bgCur {
+			a.bgPrev, a.bgCur, a.bgFade = a.bgCur, img, 0 // cross-fade to the new game's art
+		}
+	}
+	t := float32(ease(a.bgFade))
+	if a.bgPrev != nil {
+		drawFit(dst, a.bgPrev, "cover", 1-t)
+	}
+	if a.bgCur != nil {
+		drawFit(dst, a.bgCur, "cover", t)
+	}
+	if bg.Dim > 0 && (a.bgImg != nil || a.bgCur != nil || a.bgPrev != nil) {
+		vector.FillRect(dst, 0, 0, float32(a.w), float32(a.h), dim(black, uint8(255*bg.Dim)), false)
+	}
+}
+
+// drawFit draws img over all of dst at opacity alpha, filling it as fit says (theme.BackFits).
+func drawFit(dst, img *ebiten.Image, fit string, alpha float32) {
+	w, h := float64(dst.Bounds().Dx()), float64(dst.Bounds().Dy())
+	b := img.Bounds()
+	iw, ih := float64(b.Dx()), float64(b.Dy())
+	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	op.ColorScale.ScaleAlpha(alpha)
+	sx, sy := math.Max(w/iw, h/ih), 0.0 // cover
+	switch fit {
+	case "tile":
+		for y := 0.0; y < h; y += ih {
+			for x := 0.0; x < w; x += iw {
+				op.GeoM.Reset()
+				op.GeoM.Translate(x, y)
+				dst.DrawImage(img, op)
+			}
+		}
 		return
+	case "stretch":
+		sx, sy = w/iw, h/ih
+	case "contain":
+		sx = math.Min(w/iw, h/ih)
+	case "center":
+		sx = 1
 	}
-	const bands = 48
-	bh := float64(a.h) / bands
-	for i := range bands {
-		vector.FillRect(dst, 0, float32(float64(i)*bh), float32(a.w), float32(bh+1), lerp(th.WallTop, th.Wall, float64(i)/(bands-1)), false)
+	if sy == 0 {
+		sy = sx
 	}
+	op.GeoM.Scale(sx, sy)
+	op.GeoM.Translate((w-iw*sx)/2, (h-ih*sy)/2)
+	dst.DrawImage(img, op)
 }
 
 // drawChrome draws the search bar, the selected-game caption and the status line.
@@ -233,7 +277,7 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 
 	st := a.status
 	if st == "" {
-		st = "Enter/double-click: play   Arrows: move   Esc: clear search   Tab: settings   F2: manual   F3: video   F5: rescan   F11: fullscreen"
+		st = "Enter/double-click: play   Arrows/wheel: move   Esc: clear search   Tab/right-click: settings   F2: manual   F3: video   F5: rescan   F11: fullscreen"
 	}
 	a.drawText(dst, st, a.small, pad, float64(a.h)-a.px(th.SmallSize*1.7), th.Dim)
 }

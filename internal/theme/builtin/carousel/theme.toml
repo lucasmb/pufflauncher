@@ -31,3 +31,9 @@ vignette = 0.55
 position = "bottom"
 size = 170
 sections = ["title", "details", "media", "description"]
+
+# Behind the ring: the selected game's fan art (or screenshot), cross-fading as you turn it.
+# Turn on "Fan art" / "Screenshot" in settings (What to download) to get them.
+[background]
+game_art = ["fanart", "screenshot"]
+dim = 0.72

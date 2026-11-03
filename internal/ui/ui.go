@@ -46,12 +46,17 @@ type app struct {
 	scroll float64
 	cols   int
 	// carousel layout: see carousel.go
-	carPos, carTarget, wheelAcc float64
-	scale                       float64
-	w, h                        int
-	runes                       []rune
-	lastClk                     time.Time
-	lastIdx                     int
+	carPos, carTarget float64
+	carSlot           float64 // screen distance between the front box and the next, for dragging
+	// mouse
+	wheelX, wheelY float64
+	cursor         [2]int
+	press          *press // left button held down on the main view
+	scale          float64
+	w, h           int
+	runes          []rune
+	lastClk        time.Time
+	lastIdx        int
 
 	font, small *text.GoTextFace
 	fontSrc     *text.GoTextFaceSource // built-in font, used when a theme has none
@@ -66,6 +71,8 @@ type app struct {
 	canvas          *ebiten.Image // offscreen target when post effects are on
 	fx              *ebiten.Shader
 	bgImg, plankImg *ebiten.Image
+	bgCur, bgPrev   *ebiten.Image // selected game's background art, and the one fading out
+	bgFade          float64       // 0..1 progress of the cross-fade from bgPrev to bgCur
 }
 
 // Run opens the window and blocks until it is closed.
@@ -144,7 +151,7 @@ func (a *app) applyTheme() {
 			img.Deallocate()
 		}
 	}
-	a.bgImg, a.plankImg = a.themeImage(th.Shelf.Background), a.themeImage(th.Shelf.Plank)
+	a.bgImg, a.plankImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank)
 	a.resetArt()
 	a.scroll = 0
 	a.snapCarousel()
@@ -230,24 +237,7 @@ func (a *app) Update() error {
 		a.ensureVisible()
 	}
 
-	if _, wy := ebiten.Wheel(); !a.carousel() {
-		a.scroll = a.clampScroll(a.scroll - wy*a.px(60))
-	}
-
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
-		if r := a.hit(ebiten.CursorPosition()); r != nil {
-			i := r.i
-			if i == a.lastIdx && time.Since(a.lastClk) < 400*time.Millisecond {
-				a.launch()
-			}
-			if a.carousel() {
-				a.spin(r.k) // turn the clicked box to the front
-			} else {
-				a.sel = i
-			}
-			a.lastIdx, a.lastClk = i, time.Now()
-		}
-	}
+	a.updateMouse()
 	if in.ok {
 		a.launch()
 	}

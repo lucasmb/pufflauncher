@@ -40,6 +40,7 @@ type Theme struct {
 	Effects Effects `toml:"effects"`
 	Pane    Pane    `toml:"pane"`
 	Ring    Ring    `toml:"carousel"`
+	Back    Back    `toml:"background"`
 
 	Dir string `toml:"-"` // theme folder; "" for built-ins
 }
@@ -71,9 +72,21 @@ type Shelf struct {
 	Gap        float64 `toml:"gap"`
 	PlankH     float64 `toml:"plank_height"`
 	Lift       float64 `toml:"lift"`       // how far the selected box rises
-	Background string  `toml:"background"` // optional wall image
+	Background string  `toml:"background"` // old name for [background] image, still read
 	Plank      string  `toml:"plank"`      // optional plank image, stretched along the shelf
 }
+
+// Back is what is drawn behind the games: the theme's own picture and/or the selected game's
+// art, with a darkening layer on top so text stays readable.
+type Back struct {
+	Image   string   `toml:"image"`    // picture in the theme folder; unset = the theme colours
+	Fit     string   `toml:"fit"`      // cover, contain, stretch, tile or center (see BackFits)
+	Dim     float64  `toml:"dim"`      // 0..1 darkening over the pictures
+	GameArt []string `toml:"game_art"` // the selected game's art to show, first one it has: "cover" or a scraper extra name ("fanart", "screenshot", …)
+}
+
+// BackFits are the ways a background picture can fill the window.
+var BackFits = []string{"cover", "contain", "stretch", "tile", "center"}
 
 // Ring sets up the carousel layout. Boxes use the shelf's box_width / box_height.
 type Ring struct {
@@ -144,6 +157,7 @@ func Default() Theme {
 		},
 		Tiles: Tiles{TileW: 200, TileH: 150, Gap: 16},
 		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 4, PlankH: 22, Lift: 18},
+		Back:  Back{Fit: "cover"},
 		Ring:  Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d"},
 		Pane:  Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections)}, // clone: toml decodes into it in place
 	}
@@ -204,6 +218,15 @@ func decode(t *Theme, b []byte, where string) error {
 	case Grid, Spines, Fronts, Carousel:
 	default:
 		return fmt.Errorf("%s/theme.toml: layout must be grid, spines, fronts or carousel, not %q", where, t.Layout)
+	}
+	if t.Back.Image == "" {
+		t.Back.Image = t.Shelf.Background
+	}
+	if !slices.Contains(BackFits, t.Back.Fit) {
+		return fmt.Errorf("%s/theme.toml: background fit must be one of %v, not %q", where, BackFits, t.Back.Fit)
+	}
+	if t.Back.Dim < 0 || t.Back.Dim > 1 {
+		return fmt.Errorf("%s/theme.toml: background dim must be 0..1", where)
 	}
 	if t.Ring.Art != "box3d" && t.Ring.Art != "cover" {
 		return fmt.Errorf("%s/theme.toml: carousel art must be box3d or cover, not %q", where, t.Ring.Art)

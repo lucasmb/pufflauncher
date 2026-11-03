@@ -20,6 +20,7 @@ import (
 type boxArt struct {
 	cover, spine       *ebiten.Image // real art, nil if none
 	box3d              *ebiten.Image // ScreenScraper 3D box, loaded only for carousel themes that use it
+	bg                 *ebiten.Image // background art, loaded only for themes with [background] game_art
 	genCover, genSpine *ebiten.Image // generated fallback
 }
 
@@ -27,7 +28,7 @@ type artResult struct {
 	gen          int
 	id           string
 	cover, spine image.Image
-	box3d        image.Image
+	box3d, bg    image.Image
 }
 
 var artSem = make(chan struct{}, 4) // limit concurrent decodes
@@ -43,6 +44,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 	dirs := append(append([]string(nil), a.cfg.AssetDirs...), scrape.Dir(a.lib.CacheDir))
 	gen, maxH := a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5)
 	want3d := a.th.Layout == theme.Carousel && a.th.Ring.Art == "box3d"
+	bgKinds, bgH := a.th.Back.GameArt, a.h
 	go func() {
 		artSem <- struct{}{}
 		defer func() { <-artSem }()
@@ -62,7 +64,23 @@ func (a *app) artFor(g library.Game) *boxArt {
 				}
 			}
 		}
-		if r.cover != nil || r.spine != nil || r.box3d != nil {
+		for _, k := range bgKinds { // the first kind of art this game has
+			p := ""
+			if k == "cover" {
+				p = c
+			} else {
+				for _, d := range dirs {
+					if p = scrape.Media(d, g, k); p != "" {
+						break
+					}
+				}
+			}
+			if p != "" {
+				r.bg, _ = art.Decode(p, bgH)
+				break
+			}
+		}
+		if r.cover != nil || r.spine != nil || r.box3d != nil || r.bg != nil {
 			a.artCh <- r
 		}
 	}()
@@ -87,6 +105,9 @@ func (a *app) drainArt() {
 			if r.box3d != nil {
 				b.box3d = ebiten.NewImageFromImage(r.box3d)
 			}
+			if r.bg != nil {
+				b.bg = ebiten.NewImageFromImage(r.bg)
+			}
 		default:
 			return
 		}
@@ -96,13 +117,14 @@ func (a *app) drainArt() {
 // resetArt drops all images so they are reloaded at the current theme's size.
 func (a *app) resetArt() {
 	for _, b := range a.arts {
-		for _, img := range []*ebiten.Image{b.cover, b.spine, b.box3d, b.genCover, b.genSpine} {
+		for _, img := range []*ebiten.Image{b.cover, b.spine, b.box3d, b.bg, b.genCover, b.genSpine} {
 			if img != nil {
 				img.Deallocate()
 			}
 		}
 	}
 	a.arts = map[string]*boxArt{}
+	a.bgCur, a.bgPrev = nil, nil
 	a.infos = map[string]*gameInfo{}
 	a.artGen++
 }

@@ -33,6 +33,19 @@ func TestUserTheme(t *testing.T) {
 	if th.Asset(th.Shelf.Background) != filepath.Join(d, "mine", "wall.png") {
 		t.Fatalf("asset path %q", th.Asset(th.Shelf.Background))
 	}
+	if th.Back.Image != "wall.png" || th.Back.Fit != "cover" { // old [shelf] background still works
+		t.Fatalf("background: %+v", th.Back)
+	}
+	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[background]\nimage = \"bg.jpg\"\nfit = \"tile\"\ndim = 0.4\ngame_art = [\"fanart\"]\n"), 0o644)
+	if th, err := Load("mine", []string{d}); err != nil || th.Back.Image != "bg.jpg" || th.Back.Fit != "tile" || th.Back.GameArt[0] != "fanart" {
+		t.Fatalf("background: %+v %v", th.Back, err)
+	}
+	for _, bad := range []string{"[background]\nfit = \"zoom\"\n", "[background]\ndim = 2\n"} {
+		os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte(bad), 0o644)
+		if _, err := Load("mine", []string{d}); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[pane]\nposition = \"bottom\"\nsections = [\"media\", \"art\"]\n"), 0o644)
 	if th, err := Load("mine", []string{d}); err != nil || th.Pane.Position != PaneBottom || th.Pane.Size != 340 ||
 		!slices.Equal(th.Pane.Sections, []string{"media", "art"}) || len(PaneSections) != 5 {
