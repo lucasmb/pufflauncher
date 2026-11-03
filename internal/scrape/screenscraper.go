@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
 )
@@ -21,7 +24,10 @@ import (
 type ScreenScraper struct {
 	DevID, DevPassword string
 	User, Password     string
-	Base               string // overridable for tests
+	Base               string        // overridable for tests
+	Gap                time.Duration // least time between API calls (ScreenScraper asks for ~1s)
+	last               time.Time
+	stopped            error // set when ScreenScraper refuses all further calls today
 }
 
 // devID and devPassword identify pufflauncher to ScreenScraper. They are requested once
@@ -41,12 +47,60 @@ const scummvmSystem = 123 // ScreenScraper's system id for ScummVM
 // NewScreenScraper uses the built-in developer ID and the user's account (may be empty).
 func NewScreenScraper(user, pass string) *ScreenScraper {
 	id, pw := devCreds()
-	return &ScreenScraper{DevID: id, DevPassword: pw, User: user, Password: pass, Base: "https://api.screenscraper.fr/api2"}
+	return &ScreenScraper{DevID: id, DevPassword: pw, User: user, Password: pass, Base: "https://api.screenscraper.fr/api2",
+		Gap: 1200 * time.Millisecond}
 }
 
 func (s *ScreenScraper) Name() string { return "screenscraper" }
 func (s *ScreenScraper) Supplies() Need {
-	return Need{Cover: true, Spine: true, Manual: true, Video: true, Info: true}
+	return Need{Cover: true, Spine: true, Manual: true, Video: true, Info: true, Extras: 1<<len(Extras) - 1}
+}
+
+// ssStop explains the replies after which ScreenScraper refuses calls for a while, so the
+// rest of the run skips it instead of burning quota (codes from webapi2.php).
+var ssStop = map[int]string{
+	401: "API closed to non-members right now (server busy); enter your screenscraper.fr login or try later",
+	403: "developer ID rejected (see `make build SS_DEVID=`)",
+	426: "this pufflauncher version is blocked by ScreenScraper; update it",
+	430: "daily scrape quota used up; try again tomorrow",
+	431: "too many unknown games today; try again tomorrow",
+}
+
+// call GETs an API URL, keeping to Gap between calls and retrying once when told to slow down (429).
+func (s *ScreenScraper) call(ctx context.Context, u string) ([]byte, error) {
+	if s.stopped != nil {
+		return nil, s.stopped
+	}
+	for try := 0; ; try++ {
+		select {
+		case <-time.After(time.Until(s.last.Add(s.Gap))):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		s.last = time.Now()
+		b, err := fetchBytes(ctx, u)
+		var se *StatusError
+		if !errors.As(err, &se) {
+			return b, err
+		}
+		if se.Code == 429 && try == 0 {
+			s.last = s.last.Add(5 * s.Gap) // back off before the retry
+			continue
+		}
+		if why, ok := ssStop[se.Code]; ok {
+			s.stopped = fmt.Errorf("ScreenScraper: %s", why)
+			return nil, s.stopped
+		}
+		return nil, err
+	}
+}
+
+// ssImage asks ScreenScraper to scale big images (textures, fanart) down before sending them.
+func ssImage(u string) string {
+	if u == "" || !strings.Contains(u, "mediaJeu.php") {
+		return u
+	}
+	return u + "&maxwidth=1600&maxheight=1600"
 }
 
 // region and language preference when a game has several versions of something.
@@ -83,7 +137,7 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 		q.Set("ssid", s.User)
 		q.Set("sspassword", s.Password)
 	}
-	b, err := fetchBytes(ctx, s.Base+"/jeuInfos.php?"+q.Encode())
+	b, err := s.call(ctx, s.Base+"/jeuInfos.php?"+q.Encode())
 	if err != nil {
 		return Result{}, err
 	}
@@ -142,8 +196,28 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 		}
 		return ""
 	}
-	r := Result{Cover: pick("box-2D"), Spine: pick("box-2D-side"), Manual: pick("manuel"),
+	if slog.Default().Enabled(ctx, slog.LevelDebug) { // confirms media type names against the live API
+		var types []string
+		for _, m := range jeu.Medias {
+			if !slices.Contains(types, m.Type) {
+				types = append(types, m.Type)
+			}
+		}
+		slog.Debug("screenscraper media", "game", g.Name, "types", types)
+	}
+	r := Result{Cover: ssImage(pick("box-2D")), Spine: ssImage(pick("box-2D-side")), Manual: pick("manuel"),
 		Video: cmp.Or(pick("video-normalized"), pick("video"))}
+	for _, e := range Extras {
+		for _, t := range e.Types {
+			if u := pick(t); u != "" {
+				if r.Extras == nil {
+					r.Extras = map[string]string{}
+				}
+				r.Extras[e.Name] = ssImage(u)
+				break
+			}
+		}
+	}
 	info := Info{
 		Description: pickText(mj.Synopsis, false, ssLangs),
 		Developer:   mj.Developpeur.Text,
@@ -162,7 +236,7 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 	if info != (Info{}) {
 		r.Info = &info
 	}
-	if r == (Result{}) {
+	if r.empty() {
 		return Result{}, ErrNotFound
 	}
 	return r, nil

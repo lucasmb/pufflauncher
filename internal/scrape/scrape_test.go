@@ -87,6 +87,11 @@ func TestProvidersAndDownload(t *testing.T) {
 				fmt.Fprint(w, "Erreur de login : Vérifier vos identifiants !")
 				return
 			}
+			if r.URL.Query().Get("romnom") == "Quota" {
+				w.WriteHeader(430)
+				fmt.Fprint(w, "Votre quota de scrape est dépassé")
+				return
+			}
 			if r.URL.Query().Get("romnom") != "Hollywood Monsters" || r.URL.Query().Get("systemeid") != "123" {
 				fmt.Fprint(w, "Erreur : Rom/Iso/Dossier non trouvée ! ")
 				return
@@ -95,6 +100,7 @@ func TestProvidersAndDownload(t *testing.T) {
 				{"type":"box-2D","region":"jp","url":"%[1]s/img/jp.png"},
 				{"type":"box-2D","region":"eu","url":"%[1]s/img/eu.png"},
 				{"type":"box-2D-side","region":"eu","url":"%[1]s/img/side.png"},
+				{"type":"box-3D","region":"us","url":"%[1]s/img/3d.png"},
 				{"type":"manuel","region":"us","url":"%[1]s/file/manual.php"},
 				{"type":"video","url":"%[1]s/file/video.php"}],
 				"synopsis":[{"langue":"fr","text":"Un jeu"},{"langue":"en","text":"A game"}],
@@ -136,7 +142,7 @@ func TestProvidersAndDownload(t *testing.T) {
 
 	ss := NewScreenScraper("u", "p")
 	ss.DevID, ss.DevPassword = "d", "dp"
-	ss.Base = srv.URL + "/ss"
+	ss.Base, ss.Gap = srv.URL+"/ss", 0
 	if r, err := ss.Find(ctx, library.Game{Name: "Hollywood Monsters (Windows)"}); err != nil || !strings.HasSuffix(r.Cover, "/eu.png") || !strings.HasSuffix(r.Spine, "/side.png") {
 		t.Fatalf("screenscraper: %+v %v", r, err)
 	}
@@ -151,18 +157,21 @@ func TestProvidersAndDownload(t *testing.T) {
 
 	// Game: libretro has no Monsters, so everything comes from ScreenScraper.
 	g := library.Game{ID: "monsters", Name: "Hollywood Monsters (Windows)"}
-	all := Need{true, true, true, true, true}
+	box3d, logo := ExtraBits([]string{"box3d"}), ExtraBits([]string{"logo"})
+	all := Need{true, true, true, true, true, box3d | logo}
 	got, err := Game(ctx, g, all, []Provider{lr, ss, sg}, dir)
-	if err != nil || got != all {
+	if want := (Need{true, true, true, true, true, box3d}); err != nil || got != want { // no logo on the server
 		t.Fatalf("Game: %+v %v", got, err)
 	}
-	for _, f := range []string{"hollywood-monsters.png", "hollywood-monsters-spine.png", "hollywood-monsters-manual.pdf", "hollywood-monsters-video.mp4"} {
+	for _, f := range []string{"hollywood-monsters.png", "hollywood-monsters-spine.png", "hollywood-monsters-manual.pdf",
+		"hollywood-monsters-video.mp4", "hollywood-monsters-box3d.png"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Fatalf("missing %s", f)
 		}
 	}
 	in := LoadInfo(dir, g)
-	if in.Description != "A game" || in.Year != "1997" || in.Developer != "Dinamic" || in.Genre != "Adventure" || !in.Checked.Info {
+	if in.Description != "A game" || in.Year != "1997" || in.Developer != "Dinamic" || in.Genre != "Adventure" || !in.Checked.Info ||
+		in.Checked.Extras != box3d|logo { // the missing logo is checked too, so it isn't asked for again
 		t.Fatalf("info: %+v", in)
 	}
 
@@ -193,6 +202,15 @@ func TestProvidersAndDownload(t *testing.T) {
 	if LoadInfo(Dir(cache), versions[1]).Developer != "Dinamic" {
 		t.Fatal("second version doesn't see the shared info")
 	}
+	// A quota reply stops ScreenScraper for the rest of the run, without more calls.
+	before = ssCalls
+	if _, err := ss.Find(ctx, library.Game{Name: "Quota"}); err == nil || !strings.Contains(err.Error(), "quota") {
+		t.Fatalf("quota: %v", err)
+	}
+	if _, err := ss.Find(ctx, library.Game{Name: "Hollywood Monsters"}); err == nil || ssCalls != before+1 {
+		t.Fatalf("called again after quota: %v, %d calls", err, ssCalls-before)
+	}
+
 	if err := download(ctx, srv.URL+"/notimage", filepath.Join(dir, "x")); err == nil {
 		t.Fatal("html saved as image")
 	}

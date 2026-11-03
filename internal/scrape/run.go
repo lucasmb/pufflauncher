@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"slices"
 
 	"github.com/lucasmb/pufflauncher/internal/art"
 	"github.com/lucasmb/pufflauncher/internal/config"
@@ -55,7 +56,7 @@ func newProvider(name string, s config.Scrapers, cacheDir string) Provider {
 }
 
 // Missing downloads media for every game that lacks some: a cover always, plus spines,
-// manuals and videos as want says, and game info when a provider offers it. Art is looked
+// manuals, videos and extra images as want says, and game info when a provider offers it. Art is looked
 // for in artDirs and the download dir. progress is called after each game it looked up.
 // shortcut: games nobody has a cover/spine for are re-queried every run; remember misses if runs get slow.
 func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheDir string, providers []Provider,
@@ -64,8 +65,7 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheD
 	dirs := append(append([]string(nil), artDirs...), dir)
 	var can Need
 	for _, p := range providers {
-		s := p.Supplies()
-		can = Need{can.Cover || s.Cover, can.Spine || s.Spine, can.Manual || s.Manual, can.Video || s.Video, can.Info || s.Info}
+		can = can.or(p.Supplies())
 	}
 	want.Cover, want.Info = true, true
 	var todo []library.Game
@@ -77,12 +77,19 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheD
 		}
 		c, s := art.Find(g, dirs)
 		checked := LoadInfo(dir, g).Checked
+		var extras uint32
+		for i, e := range Extras {
+			if checked.Extras&(1<<i) == 0 && !slices.ContainsFunc(dirs, func(d string) bool { return Media(d, g, e.Name) != "" }) {
+				extras |= 1 << i
+			}
+		}
 		n := Need{
 			Cover:  c == "",
 			Spine:  s == "",
 			Manual: !checked.Manual && Media(dir, g, "manual") == "",
 			Video:  !checked.Video && Media(dir, g, "video") == "",
 			Info:   !checked.Info,
+			Extras: extras,
 		}.and(want).and(can)
 		if n.any() {
 			queued[library.ArtKey(g.Name)] = true
@@ -111,4 +118,6 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheD
 }
 
 // Want is the optional media the user asked for in settings.
-func Want(s config.Scrapers) Need { return Need{Spine: s.Spines, Manual: s.Manuals, Video: s.Videos} }
+func Want(s config.Scrapers) Need {
+	return Need{Spine: s.Spines, Manual: s.Manuals, Video: s.Videos, Extras: ExtraBits(s.Extras)}
+}

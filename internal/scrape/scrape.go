@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	_ "golang.org/x/image/webp"
@@ -30,7 +32,46 @@ import (
 // Result holds media URLs a provider found (any may be empty) and, if it has any, game info.
 type Result struct {
 	Cover, Spine, Manual, Video string
+	Extras                      map[string]string // Extra.Name → URL
 	Info                        *Info
+}
+
+func (r Result) empty() bool {
+	return r.Cover == "" && r.Spine == "" && r.Manual == "" && r.Video == "" && len(r.Extras) == 0 && r.Info == nil
+}
+
+// Extra is an optional image kind only ScreenScraper has, saved as <art key>-<Name>.<ext>.
+type Extra struct {
+	Name, Label string
+	Types       []string // ScreenScraper media types, the first one the game has wins
+}
+
+// Extras are the optional images, turned on per kind in settings. Append only: an extra's
+// position is its bit in Need.Extras, which is saved in every game's .json.
+var Extras = []Extra{
+	{"box3d", "3D box", []string{"box-3D"}},
+	{"back", "Box back", []string{"box-2D-back"}},
+	{"texture", "Box texture (full wrap)", []string{"box-texture"}},
+	{"disc", "Disc / floppy", []string{"support-2D", "support-texture"}},
+	{"logo", "Logo (wheel)", []string{"wheel-hd", "wheel"}},
+	{"marquee", "Marquee", []string{"screenmarquee", "marquee"}},
+	{"screenshot", "Screenshot", []string{"ss"}},
+	{"titlescreen", "Title screen", []string{"sstitle"}},
+	{"fanart", "Fan art", []string{"fanart"}},
+	{"mix", "Mix image", []string{"mixrbv2", "mixrbv1"}},
+	{"flyer", "Flyer", []string{"flyer"}},
+	{"bezel", "Bezel 16:9", []string{"bezel-16-9"}},
+}
+
+// ExtraBits turns extra names (from config) into Need.Extras bits; unknown names are ignored.
+func ExtraBits(names []string) uint32 {
+	var b uint32
+	for i, e := range Extras {
+		if slices.Contains(names, e.Name) {
+			b |= 1 << i
+		}
+	}
+	return b
 }
 
 type Provider interface {
@@ -65,11 +106,20 @@ func get(ctx context.Context, c *http.Client, url string) (*http.Response, error
 		return nil, ErrNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", redact(url), resp.Status)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 200)) // APIs explain errors in the body
+		return nil, &StatusError{resp.StatusCode, fmt.Sprintf("GET %s: %s %s", redact(url), resp.Status, strings.TrimSpace(string(b)))}
 	}
 	return resp, nil
 }
+
+// StatusError is a reply other than 200 or 404.
+type StatusError struct {
+	Code int
+	Msg  string
+}
+
+func (e *StatusError) Error() string { return e.Msg }
 
 // fetchBytes GETs url and returns the body (API responses are small; capped anyway).
 func fetchBytes(ctx context.Context, url string) ([]byte, error) {
@@ -172,17 +222,24 @@ func fileExt(head []byte) string {
 	return ""
 }
 
-// mediaExts are the extensions downloadFile can produce, per kind.
+// mediaExts are the extensions downloadFile can produce, per kind; other kinds are images.
 var mediaExts = map[string][]string{"manual": {".pdf"}, "video": {".mp4", ".webm"}}
+
+var imageExts = []string{".png", ".jpg", ".webp"} // what download saves
 
 // names are the file name stems g's media may have: the shared art key, then the
 // game id that older versions saved under.
 func names(g library.Game) []string { return []string{library.ArtKey(g.Name), g.ID} }
 
-// Media returns the downloaded manual or video ("manual"/"video") for g, or "".
+// Media returns g's downloaded manual, video or extra image ("manual", "video" or an
+// Extra.Name) in dir, or "".
 func Media(dir string, g library.Game, kind string) string {
+	exts := mediaExts[kind]
+	if exts == nil {
+		exts = imageExts
+	}
 	for _, n := range names(g) {
-		for _, e := range mediaExts[kind] {
+		for _, e := range exts {
 			p := filepath.Join(dir, n+"-"+kind+e)
 			if _, err := os.Stat(p); err == nil {
 				return p
@@ -232,13 +289,23 @@ func saveInfo(dir, id string, in Info) error {
 }
 
 // Need says what media a game is missing (or, from Supplies, what a provider can give).
-type Need struct{ Cover, Spine, Manual, Video, Info bool }
+type Need struct {
+	Cover, Spine, Manual, Video, Info bool
+	Extras                            uint32 `json:",omitempty"` // bit i is Extras[i]
+}
 
-func (n Need) any() bool { return n.Cover || n.Spine || n.Manual || n.Video || n.Info }
+func (n Need) any() bool { return n.Cover || n.Spine || n.Manual || n.Video || n.Info || n.Extras != 0 }
 
 // and keeps only what both n and m have.
 func (n Need) and(m Need) Need {
-	return Need{n.Cover && m.Cover, n.Spine && m.Spine, n.Manual && m.Manual, n.Video && m.Video, n.Info && m.Info}
+	return Need{Cover: n.Cover && m.Cover, Spine: n.Spine && m.Spine, Manual: n.Manual && m.Manual,
+		Video: n.Video && m.Video, Info: n.Info && m.Info, Extras: n.Extras & m.Extras}
+}
+
+// or keeps what either n or m has.
+func (n Need) or(m Need) Need {
+	return Need{Cover: n.Cover || m.Cover, Spine: n.Spine || m.Spine, Manual: n.Manual || m.Manual,
+		Video: n.Video || m.Video, Info: n.Info || m.Info, Extras: n.Extras | m.Extras}
 }
 
 // Game fetches the media g needs into dir, trying providers in order, and returns what it got.
@@ -270,7 +337,23 @@ func Game(ctx context.Context, g library.Game, need Need, providers []Provider, 
 		fetch(&need.Spine, r.Spine, "-spine", download, &got.Spine)
 		fetch(&need.Manual, r.Manual, "-manual", downloadFile, &got.Manual)
 		fetch(&need.Video, r.Video, "-video", downloadFile, &got.Video)
-		if asked.Info || asked.Manual || asked.Video {
+		var done uint32 // extras asked for that are now settled: downloaded, or the provider has none
+		for i, e := range Extras {
+			bit := uint32(1) << i
+			if asked.Extras&bit == 0 {
+				continue
+			}
+			if url := r.Extras[e.Name]; url != "" {
+				if err := download(ctx, url, filepath.Join(dir, key+"-"+e.Name)); err != nil {
+					fail(p, err)
+					continue
+				}
+				got.Extras |= bit
+				need.Extras &^= bit
+			}
+			done |= bit
+		}
+		if asked.Info || asked.Manual || asked.Video || asked.Extras != 0 {
 			if r.Info != nil {
 				r.Info.Checked = info.Checked
 				info = *r.Info
@@ -280,6 +363,7 @@ func Game(ctx context.Context, g library.Game, need Need, providers []Provider, 
 			info.Checked.Info = info.Checked.Info || asked.Info
 			info.Checked.Manual = info.Checked.Manual || asked.Manual && (r.Manual == "" || got.Manual)
 			info.Checked.Video = info.Checked.Video || asked.Video && (r.Video == "" || got.Video)
+			info.Checked.Extras |= done
 			if err := saveInfo(dir, key, info); err != nil {
 				fail(p, err)
 			}

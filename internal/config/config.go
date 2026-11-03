@@ -32,6 +32,7 @@ type Scrapers struct {
 	Spines  bool     `toml:"spines"`  // download box spines
 	Manuals bool     `toml:"manuals"` // download PDF manuals
 	Videos  bool     `toml:"videos"`  // download video previews
+	Extras  []string `toml:"extras"`  // extra ScreenScraper images to download (scrape.Extras names)
 
 	ScreenScraperUser     string `toml:"screenscraper_user"`
 	ScreenScraperPassword string `toml:"screenscraper_password"`
@@ -40,7 +41,7 @@ type Scrapers struct {
 
 // Load reads <dir>/config.toml. A missing file gives defaults; existed reports which.
 func Load(dir string) (c *Config, existed bool, err error) {
-	c = &Config{Theme: "default", PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Order: NormOrder(nil)}, path: filepath.Join(dir, "config.toml")}
+	c = &Config{Theme: "default", PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Extras: []string{"box3d"}, Order: NormOrder(nil)}, path: filepath.Join(dir, "config.toml")}
 	b, err := os.ReadFile(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, false, nil

@@ -127,6 +127,18 @@ func (a *app) menuRows() []row {
 		row{label: "Box spines", value: onOff[sc.Spines], ok: func() { sc.Spines = !sc.Spines }},
 		row{label: "Manuals (PDF)", value: onOff[sc.Manuals], ok: func() { sc.Manuals = !sc.Manuals }},
 		row{label: "Video previews", value: onOff[sc.Videos], ok: func() { sc.Videos = !sc.Videos }},
+	)
+	for _, e := range scrape.Extras {
+		on := slices.Contains(sc.Extras, e.Name)
+		rows = append(rows, row{label: e.Label + " (ScreenScraper)", value: onOff[on], ok: func() {
+			if on {
+				sc.Extras = slices.DeleteFunc(sc.Extras, func(n string) bool { return n == e.Name })
+			} else {
+				sc.Extras = append(sc.Extras, e.Name)
+			}
+		}})
+	}
+	rows = append(rows,
 		row{label: "Scrape with", value: "‹ " + cmp.Or(sc.Use, "all, in order") + " ›",
 			hint: "←→: pick one provider or all · one provider only fills gaps, it never replaces art",
 			step: func(d int) { sc.Use = uses[(useIdx+d+len(uses))%len(uses)] }},
