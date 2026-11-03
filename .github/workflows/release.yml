@@ -1,6 +1,6 @@
 name: Release
 
-# Every push to main (a merge) builds and tests on all OSes, then tags the next version and publishes a release.
+# Every push to main (a merge) builds and tests on Linux and macOS, then tags the next version and publishes a release.
 # The bump comes from the commits since the last tag; see tools/bump.
 on:
   push:

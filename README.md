@@ -197,7 +197,7 @@ from the release tag in CI. A build from an untagged checkout prints something l
 | `feat: …` / `feat(scope): …`                         | minor | v1.4.2 → v1.5.0 |
 | anything else (`fix:`, `chore:`, a merge commit…)    | patch | v1.4.2 → v1.4.3 |
 
-The first release is `v0.1.0`. The workflow then pushes the tag, builds on Linux, Windows and macOS, and
+The first release is `v0.1.0`. The workflow then pushes the tag, builds on Linux and macOS (Windows release builds are off for now; `make cross` still makes one), and
 publishes a GitHub release with the binaries, `SHA256SUMS` and generated notes. With squash merges only the
 PR title counts, so give the PR title the right prefix.
 

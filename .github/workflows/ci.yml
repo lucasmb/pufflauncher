@@ -26,9 +26,6 @@ jobs:
           - os: ubuntu-latest
             targets: linux/amd64
             need: mksquashfs pkg-config
-          - os: windows-latest
-            targets: windows/amd64
-            need: "" # no mksquashfs on Windows: the sqsh tests skip, zip tests still run
           - os: macos-latest
             targets: darwin/arm64 darwin/amd64
             need: mksquashfs
@@ -79,8 +76,7 @@ jobs:
           for t in ${{ matrix.targets }}; do
             os=${t%/*} arch=${t#*/}
             name=pufflauncher-${os/darwin/macos}-$arch
-            [ "$os" = windows ] && name=$name.exe
-            cgo=0; [ "$os" = linux ] && cgo=1 # Linux needs cgo for GL/X11; Windows and macOS don't
+            cgo=0; [ "$os" = linux ] && cgo=1 # Linux needs cgo for GL/X11; macOS doesn't
             CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldf" -o "dist/$name" ./cmd/pufflauncher
           done
           ls -l dist
