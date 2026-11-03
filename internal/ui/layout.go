@@ -14,7 +14,7 @@ import (
 
 // hitRect is where item i was drawn last frame, for mouse picking.
 type hitRect struct {
-	i          int
+	i, k       int // k: carousel slots from the front, so a click can turn the ring that far
 	x, y, w, h float64
 }
 
@@ -97,19 +97,23 @@ func (a *app) ensureVisible() {
 	a.scroll = a.clampScroll(a.scroll)
 }
 
-// hit returns the index in shown under the cursor, or -1.
-func (a *app) hit(cx, cy int) int {
+// hit returns what is under the cursor, or nil.
+func (a *app) hit(cx, cy int) *hitRect {
 	x, y := float64(cx), float64(cy)
-	for _, r := range a.rects {
+	for i, r := range a.rects {
 		if x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h {
-			return r.i
+			return &a.rects[i]
 		}
 	}
-	return -1
+	return nil
 }
 
 // animate eases the selected box open and the others closed. Caller holds a.mu.
 func (a *app) animate() {
+	a.carPos += (a.carTarget - a.carPos) * 0.18
+	if math.Abs(a.carTarget-a.carPos) < 0.001 {
+		a.carPos = a.carTarget
+	}
 	if a.open == nil {
 		a.open = map[int]float64{}
 	}
@@ -155,7 +159,9 @@ func (a *app) Draw(screen *ebiten.Image) {
 
 	a.drawBackground(canvas)
 	a.rects = a.rects[:0]
-	if a.shelf() {
+	if a.carousel() {
+		a.drawCarousel(canvas)
+	} else if a.shelf() {
 		a.drawShelves(canvas)
 	} else {
 		a.drawGrid(canvas)
@@ -245,7 +251,7 @@ func (a *app) drawGrid(dst *ebiten.Image) {
 		if y+tht < a.gridTop() || y > a.gridBottom() {
 			continue
 		}
-		a.rects = append(a.rects, hitRect{i, x, y, tw, tht})
+		a.rects = append(a.rects, hitRect{i: i, x: x, y: y, w: tw, h: tht})
 		g := a.lib.Games[gi]
 		bg := th.Tile
 		if i == a.sel {
@@ -320,7 +326,7 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 				if wf > 0.5 {
 					drawFace(clip, a.coverImg(g), p.x+ws, y, wf, bh, 0.55+0.45*math.Sin(p.theta))
 				}
-				a.rects = append(a.rects, hitRect{p.i, p.x, y, math.Max(ws+wf, sw), bh})
+				a.rects = append(a.rects, hitRect{i: p.i, x: p.x, y: y, w: math.Max(ws+wf, sw), h: bh})
 				continue
 			}
 			// Fronts: the selected box rises and grows a little, others are dimmed.
@@ -333,7 +339,7 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 			if p.t > 0.02 {
 				vector.StrokeRect(clip, float32(bx), float32(by), float32(w), float32(h), float32(a.px(3)), dim(th.Accent, uint8(255*p.t)), true)
 			}
-			a.rects = append(a.rects, hitRect{p.i, bx, by, w, h})
+			a.rects = append(a.rects, hitRect{i: p.i, x: bx, y: by, w: w, h: h})
 		}
 	}
 }

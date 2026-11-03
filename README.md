@@ -8,8 +8,9 @@ A fast, themeable frontend for ScummVM, written in Go with Ebitengine. It runs o
 - Runs three kinds of games: ScummVM's own configured targets, plain game folders, and compressed images
   (`.sqsh` / `.squashfs` / `.zip`).
 - Two modes in one window: a desktop window, and fullscreen couch mode with a gamepad.
-- Themes are data folders (`theme.toml` + images). Two are built in: **Retro Shelf** (wooden shelves of box
-  spines) and **Showcase** (front covers with a CRT scanline look).
+- Themes are data folders (`theme.toml` + images). Three are built in: **Retro Shelf** (wooden shelves of box
+  spines), **Showcase** (front covers with a CRT scanline look) and **Carousel** (an endless 3D ring of boxes
+  with a mirror floor, showing ScreenScraper's 3D box art when you have it).
 - Box art comes from local files, libretro-thumbnails, ScreenScraper and SteamGridDB.
 - `pack` converts game folders and zips into small `.sqsh` images. Saving space and running small images is
   the point of the project.
@@ -55,24 +56,71 @@ fullscreen. F2 / Y opens the selected game's manual and F3 / Select plays its vi
 viewer. The pane on the right shows the selected game's cover, spine, info, and which media it has.
 
 **Scraping:** in settings, order the providers (←→ on a provider moves it), pick "Scrape with" (all in order,
-or one), and turn on spines, manuals (PDF) and video previews. Manuals, videos and game info come from
-ScreenScraper only. Media is saved once per game, not per version: "Monkey Island (English)" and
-"(Spanish)" share one cover, manual and video.
+or one), and turn on what to download: spines, manuals (PDF), video previews, and each of ScreenScraper's
+extra images. Manuals, videos, game info and the extras come from ScreenScraper only. Media is saved once
+per game, not per version: "Monkey Island (English)" and "(Spanish)" share one cover, manual and video.
 
-**ScreenScraper logins:** its API wants two logins on every request. The _developer ID_ identifies the app
-and is the same for every user; request one for pufflauncher on the screenscraper.fr forum and build it in
-with `make build SS_DEVID=… SS_DEVPASSWORD=…` (or set `PUFFLAUNCHER_SS_DEVID` / `PUFFLAUNCHER_SS_DEVPASSWORD`).
-Each user then just enters their own screenscraper.fr user and password in settings, which raises their
-daily quota.
+**ScreenScraper extras:** every image kind ScreenScraper has can be turned on or off in settings ("What to
+download"), or in `config.toml` as `extras = ["box3d", "logo", …]`. Only the 3D box is on by default.
+
+| Setting                 | `extras` name | ScreenScraper media type     | Saved as            |
+| ----------------------- | ------------- | ---------------------------- | ------------------- |
+| 3D box                  | `box3d`       | `box-3D`                     | `dig-box3d.png`     |
+| Box back                | `back`        | `box-2D-back`                | `dig-back.png`      |
+| Box texture (full wrap) | `texture`     | `box-texture`                | `dig-texture.png`   |
+| Disc / floppy           | `disc`        | `support-2D`, `support-texture` | `dig-disc.png`   |
+| Logo (wheel)            | `logo`        | `wheel-hd`, `wheel`          | `dig-logo.png`      |
+| Marquee                 | `marquee`     | `screenmarquee`, `marquee`   | `dig-marquee.png`   |
+| Screenshot              | `screenshot`  | `ss`                         | `dig-screenshot.png` |
+| Title screen            | `titlescreen` | `sstitle`                    | `dig-titlescreen.png` |
+| Fan art                 | `fanart`      | `fanart`                     | `dig-fanart.png`    |
+| Mix image               | `mix`         | `mixrbv2`, `mixrbv1`         | `dig-mix.png`       |
+| Flyer                   | `flyer`       | `flyer`                      | `dig-flyer.png`     |
+| Bezel 16:9              | `bezel`       | `bezel-16-9`                 | `dig-bezel.png`     |
+
+When a kind lists several types, the first one the game has wins. A kind the game doesn't have is remembered
+(in `dig.json`), so it isn't asked for again. Big images are requested at most 1600 px wide. To see which
+types the live API returns for your games, run with `PUFFLAUNCHER_LOG=debug`: each lookup logs them.
+
+**ScreenScraper logins:** every request carries two logins.
+
+- The _developer ID_ (`devid` + `devpassword`) identifies the app and is the same for every user. Request one
+  for pufflauncher on the [screenscraper.fr](https://www.screenscraper.fr) forum: present the
+  software (what it is, a link to this repo) in the API section and ask for developer credentials. Their
+  terms only allow the API in free software. Put the ID in `.env` (see below) or pass it to `make build
+  SS_DEVID=… SS_DEVPASSWORD=…`. At run time, `PUFFLAUNCHER_SS_DEVID` / `PUFFLAUNCHER_SS_DEVPASSWORD` override it.
+- The _user login_ (`ssid` + `sspassword`) is each user's own screenscraper.fr account, entered in
+  settings. It is optional, but registered users get a bigger daily quota (more with a donation), more threads,
+  and keep access when the API is closed to anonymous users at busy times.
+
+pufflauncher keeps to ScreenScraper's rules: one request at a time, at least 1.2 s apart, the app name
+(`softname=pufflauncher`) on every call, and a retry after a pause when told to slow down (HTTP 429). It
+stops asking ScreenScraper for the rest of the run, with a message saying why, when the API answers:
+
+| Code | Meaning                                           |
+| ---- | ------------------------------------------------- |
+| 401  | API closed to non-members (server busy): log in or try later |
+| 403  | developer ID rejected                             |
+| 426  | this app version is blocked: update               |
+| 430  | daily quota used up                               |
+| 431  | too many unknown games today                      |
+
+The API is documented at [screenscraper.fr/webapi2.php](https://www.screenscraper.fr/webapi2.php).
 
 **Log:** events (scans, launches, scrapes, errors) go to `pufflauncher.log` in the cache dir
 (`~/.cache/pufflauncher/` on Linux). `PUFFLAUNCHER_LOG=debug` also logs every web request. Everything is saved in the cache's `art` folder (`~/.cache/pufflauncher/art/` on Linux), named by
 the game's title without its version: `dig.png`, `dig-spine.png`, `dig-manual.pdf`, `dig-video.mp4`, `dig.json`.
 
 **Themes:** copy a folder from `internal/theme/builtin/` to `~/.config/pufflauncher/themes/<name>/` and edit
-its `theme.toml`. Besides colors, fonts, images and the shelf layout (`grid`, `spines` or `fronts`), the
+its `theme.toml`. Besides colors, fonts, images and the layout (`grid`, `spines`, `fronts` or `carousel`), the
 `[pane]` section places the info pane (`right`, `left`, `bottom` or `none`), sets its `size`, and picks which
 `sections` it shows, in order: `art`, `title`, `details`, `media`, `description`.
+
+The `carousel` layout puts every game on a ring seen in perspective, and it wraps around, so there is no first
+or last game. ←/→ (or ↑/↓, the D-pad, the mouse wheel) turn it one box, PgUp/PgDn five, and a click turns the
+clicked box to the front. Its `[carousel]` section sets `spacing` (degrees between boxes), `radius` (bigger is
+flatter), `reflection` (0..1, the mirror floor) and `art`. With `art = "box3d"`, games with a ScreenScraper 3D box
+show it facing you, and the rest show their cover turned with the ring. `art = "cover"` always uses covers.
 
 **Icon:** the `icon` setting (or "Window icon" in settings) sets the window/taskbar icon on Linux and
 Windows. `make cross ICON=icon.png` also embeds it in the Windows `.exe`. In settings, Enter on **+ Add folder…** opens the system folder dialog, and **E** lets you type
@@ -99,6 +147,13 @@ the path instead (Tab completes it).
 
 You need Go 1.27 or newer and git. Then `make build` gives `bin/pufflauncher`, and `make check` runs
 gofmt, vet and the tests (what CI runs).
+
+App secrets go in a `.env` file at the repo root. It is git-ignored, and the Makefile reads it:
+
+```sh
+cp .env.example .env   # then fill in SS_DEVID and SS_DEVPASSWORD
+make build             # bakes them in; same for make run / make cross
+```
 
 | OS                    | Extra packages                                                                                                                                                   |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -183,7 +238,9 @@ Saves always go to a per-game save dir and are never written inside an image.
 ## Known limits
 
 - The extract cache has no size limit (`shortcut:` comment in `library/launch.go`).
-- ScreenScraper and SteamGridDB are only tested against fake servers, not the live APIs.
+- ScreenScraper and SteamGridDB are only tested against fake servers, not the live APIs. The extra media type
+  names (`box-3D`, `mixrbv2`, `support-2D`…) come from ScreenScraper's docs and other scrapers (ES-DE). Check
+  them with a real developer ID and `PUFFLAUNCHER_LOG=debug`.
 - CI builds and runs the tests natively on Linux, macOS and Windows, but the UI isn't tested by hand on macOS or Windows yet.
 
 See [ROADMAP.md](ROADMAP.md) for planned features, DOSBox and ROM support, and the Android research notes.

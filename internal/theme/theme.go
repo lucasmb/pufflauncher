@@ -20,9 +20,10 @@ import (
 
 // Layouts a theme can pick.
 const (
-	Grid   = "grid"   // flat tiles with titles
-	Spines = "spines" // boxes on shelves showing spines; the selected one turns to show its cover
-	Fronts = "fronts" // box fronts facing out on shelves
+	Grid     = "grid"     // flat tiles with titles
+	Spines   = "spines"   // boxes on shelves showing spines; the selected one turns to show its cover
+	Fronts   = "fronts"   // box fronts facing out on shelves
+	Carousel = "carousel" // one endless ring of boxes in perspective, turning to the selected one
 )
 
 type Theme struct {
@@ -38,6 +39,7 @@ type Theme struct {
 	Shelf   Shelf   `toml:"shelf"`
 	Effects Effects `toml:"effects"`
 	Pane    Pane    `toml:"pane"`
+	Ring    Ring    `toml:"carousel"`
 
 	Dir string `toml:"-"` // theme folder; "" for built-ins
 }
@@ -71,6 +73,14 @@ type Shelf struct {
 	Lift       float64 `toml:"lift"`       // how far the selected box rises
 	Background string  `toml:"background"` // optional wall image
 	Plank      string  `toml:"plank"`      // optional plank image, stretched along the shelf
+}
+
+// Ring sets up the carousel layout. Boxes use the shelf's box_width / box_height.
+type Ring struct {
+	Spacing    float64 `toml:"spacing"`    // degrees between neighbouring boxes on the ring
+	Radius     float64 `toml:"radius"`     // ring radius; bigger is flatter
+	Reflection float64 `toml:"reflection"` // 0..1 strength of the mirror image under the boxes
+	Art        string  `toml:"art"`        // "box3d" (ScreenScraper 3D box, else the cover) or "cover"
 }
 
 // Pane is the selected game's info panel. Its sections are stacked in the order given;
@@ -134,6 +144,7 @@ func Default() Theme {
 		},
 		Tiles: Tiles{TileW: 200, TileH: 150, Gap: 16},
 		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 4, PlankH: 22, Lift: 18},
+		Ring:  Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d"},
 		Pane:  Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections)}, // clone: toml decodes into it in place
 	}
 }
@@ -190,9 +201,15 @@ func decode(t *Theme, b []byte, where string) error {
 		return fmt.Errorf("%s/theme.toml: %w", where, err)
 	}
 	switch t.Layout {
-	case Grid, Spines, Fronts:
+	case Grid, Spines, Fronts, Carousel:
 	default:
-		return fmt.Errorf("%s/theme.toml: layout must be grid, spines or fronts, not %q", where, t.Layout)
+		return fmt.Errorf("%s/theme.toml: layout must be grid, spines, fronts or carousel, not %q", where, t.Layout)
+	}
+	if t.Ring.Art != "box3d" && t.Ring.Art != "cover" {
+		return fmt.Errorf("%s/theme.toml: carousel art must be box3d or cover, not %q", where, t.Ring.Art)
+	}
+	if t.Ring.Spacing < 5 || t.Ring.Spacing > 90 || t.Ring.Radius <= 0 {
+		return fmt.Errorf("%s/theme.toml: carousel spacing must be 5..90 degrees and radius above 0", where)
 	}
 	switch t.Pane.Position {
 	case PaneRight, PaneLeft, PaneBottom, PaneNone:

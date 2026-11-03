@@ -19,6 +19,7 @@ import (
 // there is none, generated art is drawn instead.
 type boxArt struct {
 	cover, spine       *ebiten.Image // real art, nil if none
+	box3d              *ebiten.Image // ScreenScraper 3D box, loaded only for carousel themes that use it
 	genCover, genSpine *ebiten.Image // generated fallback
 }
 
@@ -26,6 +27,7 @@ type artResult struct {
 	gen          int
 	id           string
 	cover, spine image.Image
+	box3d        image.Image
 }
 
 var artSem = make(chan struct{}, 4) // limit concurrent decodes
@@ -40,6 +42,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 	// user art folders first, so they win over downloads
 	dirs := append(append([]string(nil), a.cfg.AssetDirs...), scrape.Dir(a.lib.CacheDir))
 	gen, maxH := a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5)
+	want3d := a.th.Layout == theme.Carousel && a.th.Ring.Art == "box3d"
 	go func() {
 		artSem <- struct{}{}
 		defer func() { <-artSem }()
@@ -51,7 +54,15 @@ func (a *app) artFor(g library.Game) *boxArt {
 		if s != "" {
 			r.spine, _ = art.Decode(s, maxH)
 		}
-		if r.cover != nil || r.spine != nil {
+		if want3d {
+			for _, d := range dirs {
+				if p := scrape.Media(d, g, "box3d"); p != "" {
+					r.box3d, _ = art.Decode(p, maxH)
+					break
+				}
+			}
+		}
+		if r.cover != nil || r.spine != nil || r.box3d != nil {
 			a.artCh <- r
 		}
 	}()
@@ -73,6 +84,9 @@ func (a *app) drainArt() {
 			if r.spine != nil {
 				b.spine = ebiten.NewImageFromImage(r.spine)
 			}
+			if r.box3d != nil {
+				b.box3d = ebiten.NewImageFromImage(r.box3d)
+			}
 		default:
 			return
 		}
@@ -82,7 +96,7 @@ func (a *app) drainArt() {
 // resetArt drops all images so they are reloaded at the current theme's size.
 func (a *app) resetArt() {
 	for _, b := range a.arts {
-		for _, img := range []*ebiten.Image{b.cover, b.spine, b.genCover, b.genSpine} {
+		for _, img := range []*ebiten.Image{b.cover, b.spine, b.box3d, b.genCover, b.genSpine} {
 			if img != nil {
 				img.Deallocate()
 			}

@@ -40,16 +40,18 @@ type app struct {
 	scraping atomic.Bool   // art downloads run alongside normal use
 	playing  *library.Game // game being started/played; shows the launch screen
 
-	query   string
-	shown   []int // indexes into lib.Games after filtering
-	sel     int   // index into shown
-	scroll  float64
-	cols    int
-	scale   float64
-	w, h    int
-	runes   []rune
-	lastClk time.Time
-	lastIdx int
+	query  string
+	shown  []int // indexes into lib.Games after filtering
+	sel    int   // index into shown
+	scroll float64
+	cols   int
+	// carousel layout: see carousel.go
+	carPos, carTarget, wheelAcc float64
+	scale                       float64
+	w, h                        int
+	runes                       []rune
+	lastClk                     time.Time
+	lastIdx                     int
 
 	font, small *text.GoTextFace
 	fontSrc     *text.GoTextFaceSource // built-in font, used when a theme has none
@@ -113,6 +115,7 @@ func (a *app) refilter() {
 	a.shown = filter(a.lib.Games, a.query)
 	a.sel = min(a.sel, max(len(a.shown)-1, 0))
 	clear(a.open) // indexes changed
+	a.snapCarousel()
 }
 
 // applyTheme loads cfg.Theme with its font and images. Errors fall back to the
@@ -144,6 +147,7 @@ func (a *app) applyTheme() {
 	a.bgImg, a.plankImg = a.themeImage(th.Shelf.Background), a.themeImage(th.Shelf.Plank)
 	a.resetArt()
 	a.scroll = 0
+	a.snapCarousel()
 }
 
 func (a *app) themeImage(p string) *ebiten.Image {
@@ -203,6 +207,8 @@ func (a *app) Update() error {
 	n := len(a.shown)
 	old := a.sel
 	switch {
+	case a.carousel():
+		a.updateCarousel(in)
 	case in.right:
 		a.sel = move(a.sel, n, a.cols, 1, 0)
 	case in.left:
@@ -224,15 +230,22 @@ func (a *app) Update() error {
 		a.ensureVisible()
 	}
 
-	_, wy := ebiten.Wheel()
-	a.scroll = a.clampScroll(a.scroll - wy*a.px(60))
+	if _, wy := ebiten.Wheel(); !a.carousel() {
+		a.scroll = a.clampScroll(a.scroll - wy*a.px(60))
+	}
 
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
-		if i := a.hit(ebiten.CursorPosition()); i >= 0 {
+		if r := a.hit(ebiten.CursorPosition()); r != nil {
+			i := r.i
 			if i == a.lastIdx && time.Since(a.lastClk) < 400*time.Millisecond {
 				a.launch()
 			}
-			a.sel, a.lastIdx, a.lastClk = i, i, time.Now()
+			if a.carousel() {
+				a.spin(r.k) // turn the clicked box to the front
+			} else {
+				a.sel = i
+			}
+			a.lastIdx, a.lastClk = i, time.Now()
 		}
 	}
 	if in.ok {
