@@ -5,6 +5,8 @@ DIST     := dist
 SSPKG    := github.com/lucasmb/pufflauncher/internal/scrape
 VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS   = -s -w -X main.version=$(VERSION) $(if $(SS_DEVID),-X $(SSPKG).devID=$(SS_DEVID) -X $(SSPKG).devPassword=$(SS_DEVPASSWORD))
+# App secrets (SS_DEVID, SS_DEVPASSWORD) come from .env if it exists; see .env.example.
+-include .env
 # ScreenScraper developer ID for this app (ask once on the screenscraper.fr forum):
 # make build SS_DEVID=... SS_DEVPASSWORD=...   Users then only need their own login.
 SS_DEVID       ?=
