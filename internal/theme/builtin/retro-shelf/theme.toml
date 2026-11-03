@@ -1,0 +1,38 @@
+# Retro Shelf: boxes stand on wooden shelves showing their spines;
+# the selected box slides out and turns to show its cover.
+# Copy this folder to ~/.config/pufflauncher/themes/<name>/ to make your own.
+name = "Retro Shelf"
+layout = "spines"
+font_size = 17
+
+[colors]
+background = "#1a120c"
+panel = "#2a1d14e6"
+text = "#f4e6cf"
+text_dim = "#b39a7c"
+accent = "#ffb347"
+wall_top = "#2b1f17"
+wall_bottom = "#120c08"
+plank = "#6b4527"
+plank_edge = "#a8743f"
+
+[shelf]
+box_width = 150
+box_height = 212
+spine_width = 34
+gap = 3
+plank_height = 22
+lift = 16
+# background = "wall.png"   # optional images, relative to this folder
+# plank = "plank.png"
+
+[effects]
+vignette = 0.55
+scanlines = 0.0
+
+# The info pane for the selected game. Sections are stacked in the order listed;
+# leave one out to hide it. A pane wider than tall puts the art left of the text.
+[pane]
+position = "right"   # right, left, bottom or none
+size = 340           # width for right/left, height for bottom
+sections = ["art", "title", "details", "media", "description"]

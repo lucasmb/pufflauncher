@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+  workflow_call: # release.yml reuses this to build the release binaries
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            targets: linux/amd64
+            need: mksquashfs pkg-config
+          - os: windows-latest
+            targets: windows/amd64
+            need: "" # no mksquashfs on Windows: the sqsh tests skip, zip tests still run
+          - os: macos-latest
+            targets: darwin/arm64 darwin/amd64
+            need: mksquashfs
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: git config --global core.autocrlf false # keep LF so gofmt and tests see the real files
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # tags, for git describe
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux deps (Ebitengine cgo libs, squashfs tools)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libc6-dev libgl1-mesa-dev libxcursor-dev libxi-dev libxinerama-dev \
+            libxrandr-dev libxxf86vm-dev libasound2-dev pkg-config squashfs-tools squashfuse
+      - name: Install macOS deps (squashfs tools)
+        if: runner.os == 'macOS'
+        run: brew install squashfs
+
+      - name: Check required tools
+        run: |
+          missing=0
+          for t in go git ${{ matrix.need }}; do
+            if p=$(command -v "$t"); then echo "ok      $t ($p)"; else echo "MISSING $t"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: make fmt-check
+      - run: go vet ./...
+      - run: go test ./...
+
+      - name: Build
+        env:
+          VERSION: ${{ inputs.version }}
+          SS_DEVID: ${{ secrets.SS_DEVID }}
+          SS_DEVPASSWORD: ${{ secrets.SS_DEVPASSWORD }}
+        run: |
+          v=${VERSION:-$(git describe --tags --always --dirty)}
+          pkg=github.com/lucasmb/pufflauncher/internal/scrape
+          ldf="-s -w -X main.version=$v"
+          [ -n "$SS_DEVID" ] && ldf="$ldf -X $pkg.devID=$SS_DEVID -X $pkg.devPassword=$SS_DEVPASSWORD"
+          for t in ${{ matrix.targets }}; do
+            os=${t%/*} arch=${t#*/}
+            name=pufflauncher-${os/darwin/macos}-$arch
+            [ "$os" = windows ] && name=$name.exe
+            cgo=0; [ "$os" = linux ] && cgo=1 # Linux needs cgo for GL/X11; Windows and macOS don't
+            CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldf" -o "dist/$name" ./cmd/pufflauncher
+          done
+          ls -l dist
+      - name: Smoke test (native binary starts and reports its version)
+        run: ./dist/pufflauncher-*-$(go env GOARCH)$(go env GOEXE) version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ runner.os }}
+          path: dist/*

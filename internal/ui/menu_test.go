@@ -1,0 +1,118 @@
+package ui
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
+	"golang.org/x/image/font/gofont/goregular"
+
+	"github.com/lucasmb/pufflauncher/internal/config"
+	"github.com/lucasmb/pufflauncher/internal/theme"
+)
+
+func TestCompleteDir(t *testing.T) {
+	d := t.TempDir()
+	os.Mkdir(filepath.Join(d, "games"), 0o755)
+	os.Mkdir(filepath.Join(d, "gamescube"), 0o755)
+	os.WriteFile(filepath.Join(d, "gamesfile"), nil, 0o644)
+	if got := completeDir(filepath.Join(d, "ga")); got != filepath.Join(d, "games") {
+		t.Fatalf("common prefix: got %q", got)
+	}
+	if got := completeDir(filepath.Join(d, "gamesc")); got != filepath.Join(d, "gamescube")+string(filepath.Separator) {
+		t.Fatalf("unique match: got %q", got)
+	}
+}
+
+func TestMenuFolders(t *testing.T) {
+	cfg, _, _ := config.Load(t.TempDir())
+	a := &app{cfg: cfg}
+	find := func(label string) row {
+		for _, r := range a.menuRows() {
+			if r.label == label {
+				return r
+			}
+		}
+		t.Fatalf("no row %q", label)
+		return row{}
+	}
+	dir := t.TempDir()
+	if err := find("+ Add folder…").commit(dir); err != nil { // first one is Game folders
+		t.Fatal(err)
+	}
+	if len(cfg.GameDirs) != 1 || !a.menu.dirsChanged {
+		t.Fatalf("add: %v %v", cfg.GameDirs, a.menu.dirsChanged)
+	}
+	if err := find("+ Add folder…").commit("/does/not/exist"); err == nil {
+		t.Fatal("missing folder accepted")
+	}
+	find(dir).del()
+	if len(cfg.GameDirs) != 0 {
+		t.Fatalf("remove: %v", cfg.GameDirs)
+	}
+}
+
+func TestMenuThemeSwitch(t *testing.T) {
+	cfg, _, _ := config.Load(t.TempDir())
+	src, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{cfg: cfg, fontSrc: src, arts: map[string]*boxArt{}, scale: 1}
+	a.applyTheme()
+	seen := map[string]bool{}
+	for range theme.List(cfg.ThemeSearchDirs()) {
+		for _, r := range a.menuRows() {
+			if r.label == "Theme" {
+				r.step(1)
+			}
+		}
+		if a.th.Layout == "" || a.status != "" {
+			t.Fatalf("theme %q: layout %q status %q", cfg.Theme, a.th.Layout, a.status)
+		}
+		seen[a.th.Layout] = true
+	}
+	if !seen[theme.Grid] || !seen[theme.Spines] || !seen[theme.Fronts] || cfg.Theme != "default" {
+		t.Fatalf("cycled layouts %v, ended on %q", seen, cfg.Theme)
+	}
+}
+
+func TestPickerArgs(t *testing.T) {
+	has := func(names ...string) func(string) bool {
+		return func(p string) bool {
+			for _, n := range names {
+				if n == p {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	both := has("kdialog", "zenity")
+	if got := pickerArgs("linux", "KDE", "t", both); got[0] != "kdialog" {
+		t.Fatalf("KDE should prefer kdialog, got %v", got)
+	}
+	if got := pickerArgs("linux", "GNOME", "t", both); got[0] != "zenity" {
+		t.Fatalf("GNOME should prefer zenity, got %v", got)
+	}
+	if got := pickerArgs("linux", "GNOME", "t", has("kdialog")); got[0] != "kdialog" {
+		t.Fatalf("falls back to whatever is installed, got %v", got)
+	}
+	if got := pickerArgs("linux", "", "t", has()); got != nil {
+		t.Fatalf("nothing installed should be nil, got %v", got)
+	}
+	if got := pickerArgs("darwin", "", "t", has()); got[0] != "osascript" {
+		t.Fatalf("mac: %v", got)
+	}
+	if got := pickerArgs("windows", "", "t", has()); got[0] != "powershell" {
+		t.Fatalf("windows: %v", got)
+	}
+}
+
+func TestWrapNoRoom(t *testing.T) {
+	if got := wrap("a long description", nil, 100, 0); got != nil {
+		t.Fatalf("got %v", got)
+	}
+}

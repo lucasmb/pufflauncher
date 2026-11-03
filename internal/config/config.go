@@ -1,0 +1,129 @@
+// Package config loads and saves config.toml, the user-editable settings.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+type Config struct {
+	ScummVM        string   `toml:"scummvm"`         // path to scummvm; empty = auto-detect
+	Theme          string   `toml:"theme"`           // theme folder name; "default" is built in
+	Fullscreen     bool     `toml:"fullscreen"`      // start the app fullscreen
+	PlayFullscreen bool     `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
+	GameDirs       []string `toml:"game_dirs"`       // scanned for games
+	AssetDirs      []string `toml:"asset_dirs"`      // extra folders with cover/spine images
+	ThemeDirs      []string `toml:"theme_dirs"`      // extra folders containing theme folders
+	Icon           string   `toml:"icon"`            // window icon image; empty = OS default
+	Scrapers       Scrapers `toml:"scrapers"`
+	path           string
+}
+
+type Scrapers struct {
+	Order   []string `toml:"order"`   // provider priority, first is tried first
+	Use     string   `toml:"use"`     // "" = all providers in order; else just this one
+	Spines  bool     `toml:"spines"`  // download box spines
+	Manuals bool     `toml:"manuals"` // download PDF manuals
+	Videos  bool     `toml:"videos"`  // download video previews
+
+	ScreenScraperUser     string `toml:"screenscraper_user"`
+	ScreenScraperPassword string `toml:"screenscraper_password"`
+	SteamGridDBKey        string `toml:"steamgriddb_key"`
+}
+
+// Load reads <dir>/config.toml. A missing file gives defaults; existed reports which.
+func Load(dir string) (c *Config, existed bool, err error) {
+	c = &Config{Theme: "default", PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Order: NormOrder(nil)}, path: filepath.Join(dir, "config.toml")}
+	b, err := os.ReadFile(c.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := toml.Decode(string(b), c); err != nil {
+		return nil, true, err
+	}
+	c.Scrapers.Order = NormOrder(c.Scrapers.Order)
+	return c, true, nil
+}
+
+// ProviderNames are the scrapers pufflauncher knows, in their default order (free first).
+var ProviderNames = []string{"libretro", "screenscraper", "steamgriddb"}
+
+// NormOrder drops unknown or repeated names from order and appends missing known ones.
+func NormOrder(order []string) []string {
+	var out []string
+	for _, n := range append(append([]string(nil), order...), ProviderNames...) {
+		if slices.Contains(ProviderNames, n) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Save writes config.toml atomically. It may hold scraper passwords, so it is user-only.
+func (c *Config) Save() error {
+	if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("# pufflauncher settings. Edit here or in the in-app settings menu (Tab).\n\n")
+	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
+		return err
+	}
+	tmp := c.path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, c.path)
+}
+
+// Path is where the config file lives.
+func (c *Config) Path() string { return c.path }
+
+// ThemeSearchDirs is <config>/themes followed by the user's extra theme dirs.
+func (c *Config) ThemeSearchDirs() []string {
+	return append([]string{filepath.Join(filepath.Dir(c.path), "themes")}, c.ThemeDirs...)
+}
+
+// CleanDir expands a leading ~, makes the path absolute and checks it is a directory.
+func CleanDir(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", errors.New("not a folder: " + abs)
+	}
+	return abs, nil
+}
+
+// AddDir appends dir to list unless already present.
+func AddDir(list []string, dir string) []string {
+	for _, d := range list {
+		if d == dir {
+			return list
+		}
+	}
+	return append(list, dir)
+}

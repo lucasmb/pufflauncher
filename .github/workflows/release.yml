@@ -1,0 +1,56 @@
+name: Release
+
+# Every push to main (a merge) builds and tests on all OSes, then tags the next version and publishes a release.
+# The bump comes from the commits since the last tag; see tools/bump.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release # two quick merges must not race for the same tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - id: bump # only computes the version: the tag is created in publish, after every build passed
+        run: |
+          v=$(go run ./tools/bump -dry)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Releasing $v" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.tag.outputs.version }}
+    secrets: inherit
+
+  publish:
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.tag.outputs.version }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS
+          # a re-run on an already released commit replaces the files instead of failing
+          gh release create "$V" * --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes --title "pufflauncher $V" \
+            || gh release upload "$V" * --repo "$GITHUB_REPOSITORY" --clobber
