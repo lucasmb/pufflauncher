@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
@@ -67,17 +69,42 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 	return cover, spine
 }
 
-// index maps lower-cased file names in dir to their paths.
+// index maps lower-cased file names in dir to their paths. Listings are cached until the
+// folder changes (its mtime moves when files are added, removed or renamed), so looking up
+// hundreds of games doesn't list a big art folder hundreds of times.
 func index(dir string) map[string]string {
-	ents, _ := os.ReadDir(dir) // a missing art dir just has no art
+	st, err := os.Stat(dir)
+	if err != nil {
+		return nil // a missing art dir just has no art
+	}
+	idxMu.Lock()
+	c, ok := idxCache[dir]
+	idxMu.Unlock()
+	if ok && c.mod.Equal(st.ModTime()) {
+		return c.m
+	}
+	ents, _ := os.ReadDir(dir)
 	m := make(map[string]string, len(ents))
 	for _, e := range ents {
 		if !e.IsDir() {
 			m[strings.ToLower(e.Name())] = filepath.Join(dir, e.Name())
 		}
 	}
+	idxMu.Lock()
+	idxCache[dir] = dirIndex{st.ModTime(), m}
+	idxMu.Unlock()
 	return m
 }
+
+type dirIndex struct {
+	mod time.Time
+	m   map[string]string // read-only once cached
+}
+
+var (
+	idxMu    sync.Mutex
+	idxCache = map[string]dirIndex{}
+)
 
 // Decode loads an image and shrinks it to at most maxH pixels tall to save GPU memory.
 func Decode(path string, maxH int) (image.Image, error) {
@@ -92,7 +119,13 @@ func Decode(path string, maxH int) (image.Image, error) {
 	}
 	b := img.Bounds()
 	if maxH <= 0 || b.Dy() <= maxH {
-		return img, nil
+		if rgba, ok := img.(*image.RGBA); ok {
+			return rgba, nil
+		}
+		// convert here, off the UI thread: the GPU upload of anything but RGBA converts every pixel
+		dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+		draw.Draw(dst, dst.Bounds(), img, b.Min, draw.Src)
+		return dst, nil
 	}
 	w := max(b.Dx()*maxH/b.Dy(), 1)
 	dst := image.NewRGBA(image.Rect(0, 0, w, maxH))

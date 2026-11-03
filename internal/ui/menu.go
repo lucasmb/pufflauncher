@@ -90,15 +90,18 @@ func (a *app) menuRows() []row {
 	}
 	rows = append(rows,
 		row{label: "ScummVM", header: true},
-		row{label: "Program path", value: cmp.Or(c.ScummVM, auto), edit: &c.ScummVM, commit: func(s string) error {
-			if s != "" {
-				if st, err := os.Stat(s); err != nil || st.IsDir() {
-					return errors.New("no program at that path (leave empty for auto)")
+		row{label: "Program path", value: cmp.Or(c.ScummVM, auto), edit: &c.ScummVM, commit: fileCheck(&c.ScummVM)},
+		row{label: "Run games with", value: "‹ " + map[bool]string{true: "RetroArch (ScummVM core)", false: "ScummVM"}[c.Runner == "retroarch"] + " ›",
+			hint: "←→: play with standalone ScummVM or RetroArch's ScummVM core (scanning still uses ScummVM)",
+			step: func(int) {
+				if c.Runner == "retroarch" {
+					c.Runner = ""
+				} else {
+					c.Runner = "retroarch"
 				}
-			}
-			c.ScummVM = s
-			return nil
-		}},
+			}},
+		row{label: "RetroArch path", value: cmp.Or(c.RetroArch, "auto"), edit: &c.RetroArch, commit: fileCheck(&c.RetroArch)},
+		row{label: "ScummVM core path", value: cmp.Or(c.RetroArchCore, "auto"), edit: &c.RetroArchCore, commit: fileCheck(&c.RetroArchCore)},
 		row{label: "Scrapers, in the order they are tried", header: true},
 	)
 	sc := &c.Scrapers
@@ -146,6 +149,7 @@ func (a *app) menuRows() []row {
 		row{label: "Download missing media", ok: func() { a.closeMenu(); a.scrapeArt() }},
 		row{label: "Rescan games now", ok: func() { a.closeMenu(); a.rescan() }},
 		row{label: "Close", ok: a.closeMenu},
+		row{label: "Quit pufflauncher", ok: func() { a.closeMenu(); a.quit = true }},
 	)
 	return rows
 }
@@ -168,6 +172,19 @@ func (a *app) dirRows(title string, list *[]string, games bool) []row {
 		a.menu.dirsChanged = a.menu.dirsChanged || games
 		return nil
 	}})
+}
+
+// fileCheck stores an edited program/core path if a file exists there; empty means auto.
+func fileCheck(dst *string) func(string) error {
+	return func(s string) error {
+		if s != "" {
+			if st, err := os.Stat(s); err != nil || st.IsDir() {
+				return errors.New("no file at that path (leave empty for auto)")
+			}
+		}
+		*dst = s
+		return nil
+	}
 }
 
 func mask(s string) string {

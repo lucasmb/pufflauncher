@@ -32,6 +32,7 @@ type app struct {
 	binOverride string // -scummvm flag; wins over cfg.ScummVM, never saved
 	th          theme.Theme
 	menu        menu
+	quit        bool // set from the settings menu; Update ends the app
 
 	mu       sync.Mutex // guards lib.Games and status; launches/scans run in goroutines
 	lib      *library.Library
@@ -48,10 +49,14 @@ type app struct {
 	// carousel layout: see carousel.go
 	carPos, carTarget float64
 	carSlot           float64 // screen distance between the front box and the next, for dragging
+	lastSpin          uint64  // tick of the last key spin, and how many in a row: holding speeds up
+	spinRun           uint64
 	// mouse
 	wheelX, wheelY float64
 	cursor         [2]int
-	press          *press // left button held down on the main view
+	press          *press        // left button held down on the main view
+	now            atomic.Uint64 // Update calls so far: the clock for art use
+	artBytes       int           // GPU memory held by art (see artBudget)
 	scale          float64
 	w, h           int
 	runes          []rune
@@ -170,6 +175,9 @@ func (a *app) themeImage(p string) *ebiten.Image {
 }
 
 func (a *app) Update() error {
+	if a.quit {
+		return ebiten.Termination
+	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyF11) {
 		ebiten.SetFullscreen(!ebiten.IsFullscreen())
 	}
@@ -177,6 +185,9 @@ func (a *app) Update() error {
 	defer a.mu.Unlock()
 	a.drainArt()
 	a.animate()
+	if a.now.Add(1)%120 == 0 { // PUFFLAUNCHER_LOG=debug: watch speed and memory on big libraries
+		slog.Debug("perf", "tps", int(ebiten.ActualTPS()), "fps", int(ebiten.ActualFPS()), "art", len(a.arts), "artMB", a.artBytes>>20)
+	}
 	if a.busy.Load() {
 		return nil // a game is starting or running; ignore input
 	}
@@ -258,8 +269,13 @@ func (a *app) launch() {
 	if len(a.shown) == 0 {
 		return
 	}
-	bin, err := a.bin()
+	o, err := launchOpts(a.cfg)
 	if err != nil {
+		a.status = err.Error() + " (set it in settings: Tab)"
+		return
+	}
+	bin, err := a.bin()
+	if err != nil && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
 		a.status = err.Error() + " (set it in settings: Tab)"
 		return
 	}
@@ -280,10 +296,8 @@ func (a *app) launch() {
 	a.playing = &shown
 	go func() {
 		defer a.busy.Store(false)
-		cmd, cleanup, err := a.lib.Command(bin, &g, library.LaunchOpts{
-			Extra:    extra,
-			Progress: func(n string) { a.setStatus("Preparing " + n) },
-		})
+		o.Extra, o.Progress = extra, func(n string) { a.setStatus("Preparing " + n) }
+		cmd, cleanup, err := a.lib.Command(bin, &g, o)
 		if err == nil {
 			a.setStatus("Playing " + g.Name)
 			slog.Info("launch", "game", g.Name, "cmd", cmd.Args)
@@ -341,7 +355,7 @@ func (a *app) scrapeArt() {
 				key := library.ArtKey(g.Name)
 				for _, o := range a.lib.Games { // reload art and info for every version of this game
 					if library.ArtKey(o.Name) == key {
-						delete(a.arts, o.ID)
+						a.dropArt(o.ID) // frees its images; they reload with the new media
 						delete(a.infos, o.ID)
 					}
 				}
@@ -356,8 +370,13 @@ func (a *app) scrapeArt() {
 
 // rescan runs Library.Scan on a copy so the UI keeps drawing. Caller holds a.mu.
 func (a *app) rescan() {
-	bin, err := a.bin()
+	o, err := launchOpts(a.cfg)
 	if err != nil {
+		a.status = err.Error() + " (set it in settings: Tab)"
+		return
+	}
+	bin, err := a.bin()
+	if err != nil && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
 		a.status = err.Error() + " (set it in settings: Tab)"
 		return
 	}
@@ -386,6 +405,14 @@ func (a *app) rescan() {
 		a.refilter()
 		a.status = fmt.Sprintf("Found %d games", len(a.lib.Games))
 	}()
+}
+
+// launchOpts finds RetroArch and its ScummVM core when settings choose them.
+func launchOpts(c *config.Config) (o library.LaunchOpts, err error) {
+	if c.Runner == "retroarch" {
+		o.RetroArch, o.Core, err = scummvm.FindRetroArch(c.RetroArch, c.RetroArchCore)
+	}
+	return o, err
 }
 
 func (a *app) bin() (string, error) { return scummvm.Find(cmp.Or(a.binOverride, a.cfg.ScummVM)) }

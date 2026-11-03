@@ -10,7 +10,7 @@ import (
 
 // press is a left-button press on the main view; in the carousel, dragging it spins the ring.
 type press struct {
-	x     int
+	x, y  int
 	t0    float64 // carTarget when the press started
 	moved bool    // dragged past the threshold: not a click any more
 }
@@ -36,7 +36,7 @@ func (a *app) updateMouse() {
 	cx, cy := ebiten.CursorPosition()
 	switch {
 	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft):
-		a.press = &press{x: cx, t0: a.carTarget}
+		a.press = &press{x: cx, y: cy, t0: a.carTarget}
 		if !a.carousel() {
 			a.click(cx, cy)
 		}
@@ -51,6 +51,9 @@ func (a *app) updateMouse() {
 		a.press = nil
 	case a.press != nil && a.carousel() && n > 0 && a.carSlot > 0:
 		dx := float64(cx - a.press.x)
+		if a.th.Ring.Orientation == "vertical" {
+			dx = float64(cy - a.press.y)
+		}
 		if a.press.moved || math.Abs(dx) > a.px(8) {
 			a.press.moved = true
 			a.carTarget = a.press.t0 - dx/a.carSlot // the ring follows the pointer

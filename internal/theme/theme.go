@@ -90,11 +90,22 @@ var BackFits = []string{"cover", "contain", "stretch", "tile", "center"}
 
 // Ring sets up the carousel layout. Boxes use the shelf's box_width / box_height.
 type Ring struct {
-	Spacing    float64 `toml:"spacing"`    // degrees between neighbouring boxes on the ring
-	Radius     float64 `toml:"radius"`     // ring radius; bigger is flatter
-	Reflection float64 `toml:"reflection"` // 0..1 strength of the mirror image under the boxes
-	Art        string  `toml:"art"`        // "box3d" (ScreenScraper 3D box, else the cover) or "cover"
+	Spacing     float64 `toml:"spacing"`     // degrees between neighbouring boxes on the ring
+	Radius      float64 `toml:"radius"`      // ring radius; bigger is flatter
+	Reflection  float64 `toml:"reflection"`  // 0..1 strength of the mirror image under the boxes
+	Art         string  `toml:"art"`         // box3d, cover, logo or marquee (see RingArts)
+	Boxes       string  `toml:"boxes"`       // solid: covers are drawn as 3D boxes (spine on the side); flat: as cards
+	Orientation string  `toml:"orientation"` // horizontal ring, or vertical (a wheel turning top to bottom)
+	Position    string  `toml:"position"`    // vertical ring: center, left or right of the window
 }
+
+// Choices for the carousel settings.
+var (
+	RingArts      = []string{"box3d", "cover", "logo", "marquee"}
+	RingBoxes     = []string{"solid", "flat"}
+	RingOrients   = []string{"horizontal", "vertical"}
+	RingPositions = []string{"center", "left", "right"}
+)
 
 // Pane is the selected game's info panel. Its sections are stacked in the order given;
 // in a pane wider than tall (e.g. at the bottom) the art sits left of the text.
@@ -158,8 +169,9 @@ func Default() Theme {
 		Tiles: Tiles{TileW: 200, TileH: 150, Gap: 16},
 		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 4, PlankH: 22, Lift: 18},
 		Back:  Back{Fit: "cover"},
-		Ring:  Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d"},
-		Pane:  Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections)}, // clone: toml decodes into it in place
+		Ring: Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d", Boxes: "solid",
+			Orientation: "horizontal", Position: "center"},
+		Pane: Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections)}, // clone: toml decodes into it in place
 	}
 }
 
@@ -228,8 +240,16 @@ func decode(t *Theme, b []byte, where string) error {
 	if t.Back.Dim < 0 || t.Back.Dim > 1 {
 		return fmt.Errorf("%s/theme.toml: background dim must be 0..1", where)
 	}
-	if t.Ring.Art != "box3d" && t.Ring.Art != "cover" {
-		return fmt.Errorf("%s/theme.toml: carousel art must be box3d or cover, not %q", where, t.Ring.Art)
+	for _, c := range []struct {
+		key, val string
+		ok       []string
+	}{
+		{"art", t.Ring.Art, RingArts}, {"boxes", t.Ring.Boxes, RingBoxes},
+		{"orientation", t.Ring.Orientation, RingOrients}, {"position", t.Ring.Position, RingPositions},
+	} {
+		if !slices.Contains(c.ok, c.val) {
+			return fmt.Errorf("%s/theme.toml: carousel %s must be one of %v, not %q", where, c.key, c.ok, c.val)
+		}
 	}
 	if t.Ring.Spacing < 5 || t.Ring.Spacing > 90 || t.Ring.Radius <= 0 {
 		return fmt.Errorf("%s/theme.toml: carousel spacing must be 5..90 degrees and radius above 0", where)

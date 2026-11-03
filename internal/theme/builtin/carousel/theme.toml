@@ -22,7 +22,8 @@ box_height = 240
 spacing = 22        # degrees between boxes: smaller packs more of them on the ring
 radius = 600        # bigger is a flatter, wider ring
 reflection = 0.3    # 0 turns the mirror floor off
-art = "box3d"       # box3d or cover
+art = "box3d"       # box3d, cover, logo or marquee
+boxes = "solid"     # solid: covers are 3D boxes with the spine on the side; flat: cards
 
 [effects]
 vignette = 0.55

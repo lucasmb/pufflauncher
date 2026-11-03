@@ -21,6 +21,10 @@ type LaunchOpts struct {
 	ForceExtract bool              // skip the squashfuse fast path even when available
 	Extra        []string          // scummvm args for every game (e.g. --fullscreen), before per-game Args
 	Progress     func(name string) // called per extracted file
+	// RetroArch and Core, when set, play with RetroArch's ScummVM core instead of scummvm.
+	// bin is still used to detect games in archives. Per-game Args and SavePath are scummvm
+	// options, so the core ignores them and keeps its own saves.
+	RetroArch, Core string
 }
 
 // Command prepares g (mounting or extracting archives) and returns the scummvm
@@ -29,6 +33,17 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 	noop := func() {}
 	args := append(append([]string(nil), o.Extra...), g.Args...)
 	if g.Source == FromTarget {
+		if o.Core != "" {
+			// The core reads targets from its own scummvm.ini, in RetroArch's system folder.
+			hook := filepath.Join(l.CacheDir, "retroarch", g.Path+".scummvm")
+			if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+				return nil, nil, err
+			}
+			if err := os.WriteFile(hook, []byte(g.Path), 0o644); err != nil {
+				return nil, nil, err
+			}
+			return scummvm.RetroArchCommand(o.RetroArch, o.Core, hook, o.Extra...), noop, nil
+		}
 		return scummvm.TargetCommand(bin, g.Path, args...), noop, nil
 	}
 	saves := g.SavePath
@@ -38,8 +53,19 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 	if err := os.MkdirAll(saves, 0o755); err != nil {
 		return nil, nil, err
 	}
+	run := func(dir, gameID string) (*exec.Cmd, error) {
+		if o.Core == "" {
+			return scummvm.PathCommand(bin, dir, gameID, saves, args...), nil
+		}
+		f, err := anyFile(dir)
+		if err != nil {
+			return nil, err
+		}
+		return scummvm.RetroArchCommand(o.RetroArch, o.Core, f, o.Extra...), nil
+	}
 	if g.Source == FromDir {
-		return scummvm.PathCommand(bin, g.Path, g.GameID, saves, args...), noop, nil
+		cmd, err := run(g.Path, g.GameID)
+		return cmd, noop, err
 	}
 
 	dir, cleanup := "", noop
@@ -70,7 +96,27 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 	if g.Name == "" || g.Name == trimExt(g.Path) {
 		g.Name = m.Description
 	}
-	return scummvm.PathCommand(bin, m.Path, m.GameID, saves, args...), cleanup, nil
+	cmd, err := run(m.Path, m.GameID)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return cmd, cleanup, nil
+}
+
+// anyFile is the first file in dir: content for the ScummVM core, which detects the game
+// from the file's folder.
+func anyFile(dir string) (string, error) {
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range es {
+		if e.Type().IsRegular() {
+			return filepath.Join(dir, e.Name()), nil
+		}
+	}
+	return "", fmt.Errorf("no files in %s for the ScummVM core to load", dir)
 }
 
 // Run launches g and waits for scummvm to exit.

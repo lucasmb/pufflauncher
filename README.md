@@ -8,9 +8,10 @@ A fast, themeable frontend for ScummVM, written in Go with Ebitengine. It runs o
 - Runs three kinds of games: ScummVM's own configured targets, plain game folders, and compressed images
   (`.sqsh` / `.squashfs` / `.zip`).
 - Two modes in one window: a desktop window, and fullscreen couch mode with a gamepad.
-- Themes are data folders (`theme.toml` + images). Three are built in: **Retro Shelf** (wooden shelves of box
-  spines), **Showcase** (front covers with a CRT scanline look) and **Carousel** (an endless 3D ring of boxes
-  with a mirror floor, showing ScreenScraper's 3D box art when you have it).
+- Themes are data folders (`theme.toml` + images). Four are built in: **Retro Shelf** (wooden shelves of box
+  spines), **Showcase** (front covers with a CRT scanline look), **Carousel** (an endless ring of solid 3D
+  boxes with a mirror floor, or ScreenScraper's 3D box art when you have it) and **Arcade Wheel** (game logos
+  on a vertical wheel at the right edge, over the game's fan art).
 - Box art comes from local files, libretro-thumbnails, ScreenScraper and SteamGridDB.
 - `pack` converts game folders and zips into small `.sqsh` images. Saving space and running small images is
   the point of the project.
@@ -127,7 +128,11 @@ The `carousel` layout puts every game on a ring seen in perspective, and it wrap
 or last game. ←/→ (or ↑/↓, the D-pad, the mouse wheel) turn it one box, PgUp/PgDn five, and a click turns the
 clicked box to the front. Its `[carousel]` section sets `spacing` (degrees between boxes), `radius` (bigger is
 flatter), `reflection` (0..1, the mirror floor) and `art`. With `art = "box3d"`, games with a ScreenScraper 3D box
-show it facing you, and the rest show their cover turned with the ring. `art = "cover"` always uses covers.
+show it facing you, and the rest show their cover turned with the ring. `art = "cover"` always uses covers,
+and `art = "logo"` / `"marquee"` show those instead. `boxes = "solid"` draws covers as real boxes with the
+spine on the side. `orientation = "vertical"` with `position = "right"` makes an arcade-style wheel. The
+carousel stays smooth with hundreds of games: only visible boxes are drawn, and art for games far behind is
+freed past ~256 MB of GPU memory.
 
 **Icon:** the `icon` setting (or "Window icon" in settings) sets the window/taskbar icon on Linux and
 Windows. `make cross ICON=icon.png` also embeds it in the Windows `.exe`. In settings, Enter on **+ Add folder…** opens the system folder dialog, and **E** lets you type
@@ -144,6 +149,11 @@ the path instead (Tab completes it).
 
 - **ScummVM.** Found through the config's `scummvm` setting, then `PATH`, then the standard macOS and Windows
   install paths.
+- **RetroArch, optional.** Set *Run games with* to RetroArch in settings (`runner = "retroarch"`) to play with
+  RetroArch's ScummVM core (`scummvm_libretro`). `retroarch` and `retroarch_core` are auto-detected or set by
+  path. ScummVM is still needed to scan folders and look inside archives. Under the core:
+  - your `scummvm.ini` targets launch only if they also exist in the core's own `scummvm.ini`
+  - per-game args and save folders don't apply; the core keeps its own saves
 - **Linux, optional:**
   - `squashfuse` + `fusermount3` mount `.sqsh` images instantly. Without them, images are extracted to the
     cache on first launch.

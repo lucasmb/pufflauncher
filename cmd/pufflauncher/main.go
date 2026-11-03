@@ -151,19 +151,22 @@ func run(args []string) error {
 		if rf.NArg() != 1 {
 			return fmt.Errorf("run needs one game id (see `pufflauncher list`)")
 		}
+		o := library.LaunchOpts{ForceExtract: *extract, Extra: launchArgs(cfg),
+			Progress: func(n string) { fmt.Fprintln(os.Stderr, "extract:", n) }}
+		if cfg.Runner == "retroarch" {
+			if o.RetroArch, o.Core, err = scummvm.FindRetroArch(cfg.RetroArch, cfg.RetroArchCore); err != nil {
+				return err
+			}
+		}
 		bin, err := findBin()
-		if err != nil {
+		if err != nil && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
 			return err
 		}
 		g := lib.Find(rf.Arg(0))
 		if g == nil {
 			return fmt.Errorf("unknown game %q", rf.Arg(0))
 		}
-		err = lib.Run(bin, g, library.LaunchOpts{
-			ForceExtract: *extract,
-			Extra:        launchArgs(cfg),
-			Progress:     func(n string) { fmt.Fprintln(os.Stderr, "extract:", n) },
-		})
+		err = lib.Run(bin, g, o)
 		if serr := lib.Save(); serr != nil && err == nil {
 			err = serr // keep the detected gameId/name
 		}

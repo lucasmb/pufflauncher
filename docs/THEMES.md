@@ -22,7 +22,7 @@ Where themes are found:
 | Windows | `%AppData%\pufflauncher\themes\<name>\`                    |
 
 Folders added under **Settings → Extra theme folders** are searched too. A theme whose folder name matches a
-built-in (`retro-shelf`, `showcase`, `carousel`) replaces it. `default` can't be replaced.
+built-in (`retro-shelf`, `showcase`, `carousel`, `arcade-wheel`) replaces it. `default` can't be replaced.
 
 ## 2. Pick it and preview it
 
@@ -54,7 +54,7 @@ padding = 20        # space around the edges
 | `grid`     | flat tiles with the game's name                                                         | `[grid]`    |
 | `spines`   | boxes on shelves showing their spines; the selected one slides out and turns to its cover | `[shelf]`   |
 | `fronts`   | box fronts on shelves; the selected one lifts and grows                                 | `[shelf]`   |
-| `carousel` | an endless ring of boxes in perspective with a mirror floor                             | `[carousel]` + `[shelf]` box size |
+| `carousel` | an endless ring of boxes (solid 3D or flat), logos or marquees, horizontal or vertical | `[carousel]` + `[shelf]` box size |
 
 ### `[colors]`
 
@@ -102,9 +102,29 @@ plank = ""           # optional picture for the board, stretched along it
 spacing = 22       # degrees between boxes on the ring (5..90): smaller packs more in
 radius = 600       # ring size: bigger is flatter and wider
 reflection = 0.3   # 0..1 mirror image under the boxes; 0 turns it off
-art = "box3d"      # box3d: ScreenScraper's rendered 3D box when the game has one, else the cover
-                   # cover: always the flat cover, turned with the ring
+art = "box3d"      # box3d:   ScreenScraper's rendered 3D box when the game has one, else the cover
+                   # cover:   always the cover
+                   # logo:    the game's logo (ScreenScraper "wheel"); games without one show their name
+                   # marquee: the game's marquee banner; same fallback
+boxes = "solid"    # solid: covers are drawn as real boxes, with the spine on the side facing you
+                   #        (thickness = the [shelf] spine_width : box_width ratio)
+                   # flat:  covers are thin cards
+orientation = "horizontal"  # horizontal: the ring turns left/right, with a mirror floor
+                            # vertical: a wheel turning top to bottom (no reflection)
+position = "center"         # vertical only: center, left or right of the window. At the
+                            # side, far items bend towards that edge, like an arcade wheel
 ```
+
+Logos and marquees are fitted inside `box_width` × `box_height`, keeping their shape. So for a wheel
+of logos, set a wide slot, such as `box_width = 380` and `box_height = 140`. Each kind of art
+has to be downloaded first (**Settings → What to download**: 3D box, Logo, Marquee).
+
+The built-in **Arcade Wheel** theme is a complete example: logos on a vertical wheel at the right edge, the
+selected game's cover and info in a left pane, and its fan art behind everything.
+
+Big libraries are fine: only the boxes on screen are drawn, art loads in the background, and the art of
+games you spun past long ago is dropped to keep GPU memory under about 256 MB (it reloads if they come
+back). Holding an arrow key spins faster the longer you hold it.
 
 The 3D boxes are downloaded when **Settings → What to download → 3D box (ScreenScraper)** is on (it is by
 default).

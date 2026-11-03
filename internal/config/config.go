@@ -15,6 +15,9 @@ import (
 
 type Config struct {
 	ScummVM        string   `toml:"scummvm"`         // path to scummvm; empty = auto-detect
+	Runner         string   `toml:"runner"`          // "retroarch" plays with RetroArch's ScummVM core; else scummvm
+	RetroArch      string   `toml:"retroarch"`       // path to retroarch; empty = auto-detect
+	RetroArchCore  string   `toml:"retroarch_core"`  // path to scummvm_libretro; empty = auto-detect
 	Theme          string   `toml:"theme"`           // theme folder name; "default" is built in
 	Fullscreen     bool     `toml:"fullscreen"`      // start the app fullscreen
 	PlayFullscreen bool     `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it

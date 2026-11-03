@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
 )
@@ -45,5 +46,17 @@ func TestDecodeShrinks(t *testing.T) {
 	img, err := Decode(p, 20)
 	if err != nil || img.Bounds().Dy() != 20 || img.Bounds().Dx() != 5 {
 		t.Fatalf("got %v %v", img.Bounds(), err)
+	}
+}
+
+func TestIndexSeesNewFiles(t *testing.T) {
+	d := t.TempDir()
+	if len(index(d)) != 0 {
+		t.Fatal("empty dir has entries")
+	}
+	time.Sleep(10 * time.Millisecond) // let the folder's mtime move
+	os.WriteFile(filepath.Join(d, "Dig.PNG"), nil, 0o644)
+	if index(d)["dig.png"] == "" {
+		t.Fatal("cached listing missed a new file")
 	}
 }

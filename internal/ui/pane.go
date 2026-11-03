@@ -92,8 +92,11 @@ func (a *app) drawPane(dst *ebiten.Image) {
 
 	// art draws the cover, with the real spine beside it if there is one, at most maxW×maxH.
 	art := func(maxW, maxH float64) (w, h float64) {
-		ch := min(maxH, maxW*th.Shelf.BoxH/th.Shelf.BoxW)
-		cw, sw, gap := ch*th.Shelf.BoxW/th.Shelf.BoxH, 0.0, a.px(8)
+		cover := a.coverImg(g)
+		cb := cover.Bounds() // the cover's own shape: the theme's box may be a logo-shaped slot
+		ratio := float64(cb.Dy()) / float64(cb.Dx())
+		ch := min(maxH, maxW*ratio)
+		cw, sw, gap := ch/ratio, 0.0, a.px(8)
 		if b.spine != nil {
 			sw = ch * th.Shelf.SpineW / th.Shelf.BoxH
 			if cw+sw+gap > maxW {
@@ -103,7 +106,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			drawFace(dst, b.spine, x, y, sw, ch, 1)
 			sw += gap
 		}
-		drawFace(dst, a.coverImg(g), x+sw, y, cw, ch, 1)
+		drawFace(dst, cover, x+sw, y, cw, ch, 1)
 		return sw + cw, ch
 	}
 	sections := th.Pane.Sections

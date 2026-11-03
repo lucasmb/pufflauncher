@@ -34,12 +34,53 @@ func Find(override string) (string, error) {
 			}
 		}
 	}
-	for _, g := range guesses {
-		if _, err := os.Stat(g); err == nil {
-			return g, nil
-		}
+	if g := firstExisting(guesses); g != "" {
+		return g, nil
 	}
 	return "", fmt.Errorf("scummvm not found: install it or set its path")
+}
+
+func firstExisting(paths []string) string {
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// FindRetroArch returns the retroarch binary and its ScummVM libretro core: the overrides,
+// then PATH and the usual install locations.
+// shortcut: Flatpak RetroArch has no plain binary, users set a wrapper script as the path.
+func FindRetroArch(bin, core string) (string, string, error) {
+	home, _ := os.UserHomeDir()
+	bins, cores := []string{"/Applications/RetroArch.app/Contents/MacOS/RetroArch", `C:\RetroArch-Win64\retroarch.exe`}, []string{
+		filepath.Join(home, ".config/retroarch/cores/scummvm_libretro.so"),
+		filepath.Join(home, ".var/app/org.libretro.RetroArch/config/retroarch/cores/scummvm_libretro.so"),
+		"/usr/lib/libretro/scummvm_libretro.so", "/usr/lib64/libretro/scummvm_libretro.so",
+		"/usr/lib/x86_64-linux-gnu/libretro/scummvm_libretro.so", "/usr/lib/aarch64-linux-gnu/libretro/scummvm_libretro.so",
+		filepath.Join(home, "Library/Application Support/RetroArch/cores/scummvm_libretro.dylib"),
+		filepath.Join(os.Getenv("APPDATA"), `RetroArch\cores\scummvm_libretro.dll`), `C:\RetroArch-Win64\cores\scummvm_libretro.dll`,
+	}
+	if bin == "" {
+		if p, err := exec.LookPath("retroarch"); err == nil {
+			bin = p
+		} else if bin = firstExisting(bins); bin == "" {
+			return "", "", fmt.Errorf("retroarch not found: install it or set its path")
+		}
+	}
+	if core == "" {
+		if core = firstExisting(cores); core == "" {
+			return "", "", fmt.Errorf("ScummVM core not found: install scummvm_libretro in RetroArch or set its path")
+		}
+	}
+	return bin, core, nil
+}
+
+// RetroArchCommand runs content with the ScummVM libretro core. content is any file in a
+// game folder (the core detects the game from that folder) or a .scummvm file naming a target.
+func RetroArchCommand(bin, core, content string, extra ...string) *exec.Cmd {
+	return exec.Command(bin, append(append([]string{"-L", core}, extra...), content)...)
 }
 
 // Target is a game already configured in scummvm.ini.
