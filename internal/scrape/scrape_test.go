@@ -235,3 +235,15 @@ func TestRedact(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+func TestLDValue(t *testing.T) {
+	for _, s := range []string{"mydev", "p@ss word-with-a-long-tail-0123456789"} {
+		x := EncodeLD(s)
+		if strings.Contains(x, s) || decodeLD(x) != s {
+			t.Fatalf("%q: encoded %q, back %q", s, x, decodeLD(x))
+		}
+	}
+	if decodeLD("not-hex") != "" {
+		t.Fatal("unencoded value accepted")
+	}
+}

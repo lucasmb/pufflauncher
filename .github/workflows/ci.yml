@@ -72,7 +72,9 @@ jobs:
           v=${VERSION:-$(git describe --tags --always --dirty)}
           pkg=github.com/lucasmb/pufflauncher/internal/scrape
           ldf="-s -w -X main.version=$v"
-          [ -n "$SS_DEVID" ] && ldf="$ldf -X $pkg.devID=$SS_DEVID -X $pkg.devPassword=$SS_DEVPASSWORD"
+          if [ -n "$SS_DEVID" ]; then
+            ldf="$ldf -X $pkg.devID=$(go run ./tools/ldval "$SS_DEVID") -X $pkg.devPassword=$(go run ./tools/ldval "$SS_DEVPASSWORD")"
+          fi
           for t in ${{ matrix.targets }}; do
             os=${t%/*} arch=${t#*/}
             name=pufflauncher-${os/darwin/macos}-$arch
