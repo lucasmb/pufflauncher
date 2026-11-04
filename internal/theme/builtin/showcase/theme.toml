@@ -28,5 +28,5 @@ scanlines = 0.18
 # leave one out to hide it. A pane wider than tall puts the art left of the text.
 [pane]
 position = "right"   # right, left, bottom or none
-size = 340           # width for right/left, height for bottom
+size = 400           # width for right/left, height for bottom
 sections = ["art", "title", "details", "media", "description"]

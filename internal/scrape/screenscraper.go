@@ -3,6 +3,7 @@ package scrape
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,13 +34,35 @@ type ScreenScraper struct {
 // devID and devPassword identify pufflauncher to ScreenScraper. They are requested once
 // per app on the ScreenScraper forum and set at build time:
 //
-//	make build SS_DEVID=... SS_DEVPASSWORD=...
+//	make build SS_DEVID=... SS_DEVPASSWORD=...   (or put them in .env)
 //
 // PUFFLAUNCHER_SS_DEVID / PUFFLAUNCHER_SS_DEVPASSWORD override them at run time.
+//
+// Values given with -X are encoded by tools/ldval.
 var devID, devPassword string
 
 func devCreds() (id, pass string) {
-	return cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVID"), devID), cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVPASSWORD"), devPassword)
+	return cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVID"), decodeLD(devID)), cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVPASSWORD"), decodeLD(devPassword))
+}
+
+var ldKey = []byte{0x5a, 0xc3, 0x17, 0x9e, 0x42, 0xf0, 0x2b, 0x88, 0x61, 0xd4, 0x0c, 0xb7, 0x39, 0xe5, 0x73, 0xaf}
+
+// EncodeLD encodes a value for -ldflags -X; decodeLD reads it back ("" if it isn't one).
+func EncodeLD(s string) string { return hex.EncodeToString(xorLD([]byte(s))) }
+
+func decodeLD(s string) string {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return ""
+	}
+	return string(xorLD(b))
+}
+
+func xorLD(b []byte) []byte {
+	for i := range b {
+		b[i] ^= ldKey[i%len(ldKey)]
+	}
+	return b
 }
 
 const scummvmSystem = 123 // ScreenScraper's system id for ScummVM
@@ -176,6 +199,14 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 				Genres      []struct {
 					Noms []ssText `json:"noms"`
 				} `json:"genres"`
+				Note    ssText `json:"note"`
+				Joueurs ssText `json:"joueurs"`
+				Rom     struct {
+					Support string `json:"romsupporttype"`
+				} `json:"rom"`
+				Classifications []struct {
+					Type, Text string
+				} `json:"classifications"`
 			} `json:"jeu"`
 		} `json:"response"`
 	}
@@ -222,6 +253,16 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 		Description: pickText(mj.Synopsis, false, ssLangs),
 		Developer:   mj.Developpeur.Text,
 		Publisher:   mj.Editeur.Text,
+		Score:       mj.Note.Text,
+		Support:     mj.Rom.Support,
+		Players:     mj.Joueurs.Text,
+	}
+	for _, sys := range []string{"PEGI", "ESRB", "USK", "CERO"} { // first rating system it has, in this order
+		for _, c := range mj.Classifications {
+			if c.Type == sys && info.Rating == "" {
+				info.Rating = sys + " " + c.Text
+			}
+		}
 	}
 	if d := pickText(mj.Dates, true, ssRegions); len(d) >= 4 {
 		info.Year = d[:4]

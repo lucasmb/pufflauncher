@@ -1,6 +1,7 @@
 package theme
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,5 +59,17 @@ func TestUserTheme(t *testing.T) {
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("layout = \"spiral\""), 0o644)
 	if _, err := Load("mine", []string{d}); err == nil {
 		t.Fatal("bad layout accepted")
+	}
+}
+
+func TestBadBox(t *testing.T) {
+	d := t.TempDir()
+	for i, b := range []string{"launch = \"spin\"", "zoom = 3", "launch_time = -1", "media = \"tape\""} {
+		n := fmt.Sprint("bad", i)
+		os.MkdirAll(filepath.Join(d, n), 0o755)
+		os.WriteFile(filepath.Join(d, n, "theme.toml"), []byte("[box]\n"+b+"\n"), 0o644)
+		if _, err := Load(n, []string{d}); err == nil {
+			t.Fatalf("%s accepted", b)
+		}
 	}
 }

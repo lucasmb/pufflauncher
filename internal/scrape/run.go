@@ -76,7 +76,8 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheD
 			continue
 		}
 		c, s := art.Find(g, dirs)
-		checked := LoadInfo(dir, g).Checked
+		in := LoadInfo(dir, g)
+		checked := in.Checked
 		var extras uint32
 		for i, e := range Extras {
 			if checked.Extras&(1<<i) == 0 && !slices.ContainsFunc(dirs, func(d string) bool { return Media(d, g, e.Name) != "" }) {
@@ -88,7 +89,7 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheD
 			Spine:  s == "",
 			Manual: !checked.Manual && Media(dir, g, "manual") == "",
 			Video:  !checked.Video && Media(dir, g, "video") == "",
-			Info:   !checked.Info,
+			Info:   !checked.Info || in.Version < infoVersion,
 			Extras: extras,
 		}.and(want).and(can)
 		if n.any() {

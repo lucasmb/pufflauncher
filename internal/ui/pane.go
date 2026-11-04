@@ -1,15 +1,16 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"log/slog"
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/lucasmb/pufflauncher/internal/art"
@@ -45,7 +46,7 @@ func (a *app) paneRect() (x, y, w, h float64, ok bool) {
 	size := a.px(p.Size)
 	switch p.Position {
 	case theme.PaneRight, theme.PaneLeft:
-		if float64(a.w) < size*3 {
+		if float64(a.w) < size*2.5 {
 			return 0, 0, 0, 0, false
 		}
 		x = pad
@@ -82,83 +83,187 @@ func (a *app) drawPane(dst *ebiten.Image) {
 	}
 	th := a.th
 	g := a.lib.Games[a.shown[a.sel]]
-	gi, in := a.infoFor(g), a.infoFor(g).info
+	gi := a.infoFor(g)
+	in := gi.info
 	b := a.artFor(g)
-	vector.FillRect(dst, float32(px0), float32(py0), float32(pw), float32(ph), dim(th.Panel, 0xe0), false)
-	inset := a.px(14)
+	f := a.paneFace
+	radius := a.px(14)
+	fillRound(dst, px0+a.px(6), py0+a.px(8), pw, ph, radius, dim(black, 0x70)) // soft drop shadow
+	fillRound(dst, px0, py0, pw, ph, radius, dim(th.Panel, 0xf0))
+	strokeRound(dst, px0, py0, pw, ph, radius, a.px(1), dim(th.Accent, 0x60))
+	inset := a.px(18)
 	x, y, w, bottom := px0+inset, py0+inset, pw-2*inset, py0+ph-inset
-	lineH, smallH := a.px(th.FontSize*1.3), a.px(th.SmallSize*1.4)
+	titleH, textH, headH := a.px(th.Pane.TitleSz*1.22), a.px(th.Pane.TextSz*1.5), a.px(th.SmallSize*1.6)
 	wide := pw > ph*1.2 // e.g. a bottom pane: art on the left, text beside it
 
-	// art draws the cover, with the real spine beside it if there is one, at most maxW×maxH.
-	art := func(maxW, maxH float64) (w, h float64) {
-		ch := min(maxH, maxW*th.Shelf.BoxH/th.Shelf.BoxW)
-		cw, sw, gap := ch*th.Shelf.BoxW/th.Shelf.BoxH, 0.0, a.px(8)
+	// art fills a fixed frame, so the text below doesn't jump as the cover, mix image and video
+	// take turns: the video once it plays, else the mix image, else the cover with its spine.
+	art := func(fx, fy, fw, fh float64) {
+		fillRound(dst, fx, fy, fw, fh, a.px(10), dim(black, 0x70))
+		fit := func(img *ebiten.Image, maxW, maxH float64) (float64, float64) {
+			ib := img.Bounds()
+			k := min(maxW/float64(ib.Dx()), maxH/float64(ib.Dy()))
+			return float64(ib.Dx()) * k, float64(ib.Dy()) * k
+		}
+		pad := a.px(8)
+		show := func(img *ebiten.Image) {
+			iw, ih := fit(img, fw-2*pad, fh-2*pad)
+			drawFace(dst, img, fx+(fw-iw)/2, fy+(fh-ih)/2, iw, ih, 1)
+		}
+		switch v := a.previewImg(g.ID); {
+		case v != nil:
+			show(v)
+			return
+		case b.mix != nil:
+			show(b.mix)
+			return
+		}
+		cover := a.coverImg(g)
+		cw, ch := fit(cover, fw-2*pad, fh-2*pad)
+		sw, gap := 0.0, a.px(6)
 		if b.spine != nil {
 			sw = ch * th.Shelf.SpineW / th.Shelf.BoxH
-			if cw+sw+gap > maxW {
-				sc := maxW / (cw + sw + gap)
-				cw, sw, ch = cw*sc, sw*sc, ch*sc
+			if k := (fw - 2*pad) / (cw + sw + gap); k < 1 {
+				cw, ch, sw = cw*k, ch*k, sw*k
 			}
-			drawFace(dst, b.spine, x, y, sw, ch, 1)
-			sw += gap
 		}
-		drawFace(dst, a.coverImg(g), x+sw, y, cw, ch, 1)
-		return sw + cw, ch
+		left := fx + (fw-cw-sw-gap*min(sw, 1))/2
+		top := fy + (fh-ch)/2
+		if b.spine != nil {
+			drawFace(dst, b.spine, left, top, sw, ch, 1)
+			left += sw + gap
+		}
+		drawFace(dst, cover, left, top, cw, ch, 1)
 	}
 	sections := th.Pane.Sections
 	if wide && slices.Contains(sections, "art") {
-		aw, _ := art(w/3, bottom-y)
+		aw := w * 0.36
+		art(x, y, aw, bottom-y)
 		x, w = x+aw+inset, w-aw-inset
 	}
-	// line draws one line of text if it still fits in the pane.
-	line := func(s string, f *text.GoTextFace, col theme.Color, h float64) {
-		if y+h <= bottom {
-			a.drawText(dst, s, f, x, y, col)
+	fits := func(h float64) bool { return y+h <= bottom }
+	// heading starts a section with a small accent label and a hairline after it.
+	heading := func(label string) {
+		if !fits(headH) {
+			y = bottom
+			return
 		}
-		y += h
+		a.drawText(dst, label, a.small, x, y, th.Accent)
+		lw, _ := measure(label, a.small)
+		ly := y + a.px(th.SmallSize*0.7)
+		vector.FillRect(dst, float32(x+lw+a.px(10)), float32(ly), float32(w-lw-a.px(10)), float32(a.px(1)), dim(th.Accent, 0x40), false)
+		y += headH
+	}
+	// pill draws a rounded chip at (cx, y) and returns its width.
+	pill := func(cx float64, label string, lit bool) float64 {
+		tw, _ := measure(label, a.small)
+		pw, phh := tw+a.px(18), a.px(th.SmallSize*1.75)
+		col := th.Dim
+		if lit {
+			col = th.Text
+			fillRound(dst, cx, y, pw, phh, phh/2, dim(th.Accent, 0x60))
+		}
+		strokeRound(dst, cx, y, pw, phh, phh/2, a.px(1), dim(col, 0x90))
+		a.drawText(dst, label, a.small, cx+a.px(9), y+(phh-a.px(th.SmallSize*1.2))/2, col)
+		return pw
 	}
 	for _, sec := range sections {
+		if y >= bottom {
+			break
+		}
 		switch sec {
 		case "art":
 			if !wide {
-				_, ah := art(w, min((bottom-y)*0.6, ph*0.42))
-				y += ah + a.px(12)
+				fh := min(w*0.72, (bottom-y)*0.4)
+				art(x, y, w, fh)
+				y += fh + a.px(16)
 			}
 		case "title":
-			for _, l := range wrap(g.Name, a.font, w, 2) {
-				line(l, a.font, th.Text, lineH)
+			for _, l := range wrap(g.Name, a.titleFace, w, 2) {
+				if fits(titleH) {
+					a.drawText(dst, l, a.titleFace, x, y, th.Text)
+				}
+				y += titleH
 			}
-			sub := sourceLabel(g)
-			if in.Year != "" {
-				sub += " · " + in.Year
+			sub := []string{sourceLabel(g)}
+			for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
+				if s != "" {
+					sub = append(sub, s)
+				}
 			}
-			line(sub, a.small, th.Accent, smallH*1.2)
+			if fits(textH) {
+				a.drawText(dst, strings.Join(sub, "  ·  "), f, x, y, th.Accent)
+			}
+			y += textH + a.px(4)
+			// the score as five stars (it is out of 20), and the age rating beside them
+			if sc, err := strconv.ParseFloat(in.Score, 64); (err == nil || in.Rating != "") && fits(textH) {
+				cx := x
+				if err == nil {
+					s := a.px(th.Pane.TextSz * 1.05)
+					cx += stars(dst, cx, y+a.px(2), s, min(sc/20, 1), th.Accent, dim(th.Text, 0x30)) + a.px(8)
+					label := fmt.Sprintf("%.1f", sc/2)
+					a.drawText(dst, label, f, cx, y, th.Text)
+					lw, _ := measure(label, f)
+					cx += lw + a.px(14)
+				}
+				if in.Rating != "" {
+					pill(cx, in.Rating, true)
+				}
+				y += textH + a.px(6)
+			}
+			y += a.px(6)
 		case "details":
-			for _, kv := range [][2]string{{"Developer", in.Developer}, {"Publisher", in.Publisher}, {"Genre", in.Genre}} {
-				if kv[1] != "" {
-					for _, l := range wrap(kv[0]+": "+kv[1], a.small, w, 1) {
-						line(l, a.small, th.Dim, smallH)
+			rows := [][2]string{{"Genre", in.Genre}, {"Players", in.Players}, {"Developer", in.Developer}, {"Publisher", in.Publisher}}
+			lw, any := 0.0, false
+			for _, r := range rows {
+				if tw, _ := measure(r[0], f); r[1] != "" {
+					lw, any = max(lw, tw), true
+				}
+			}
+			if !any {
+				continue
+			}
+			heading("DETAILS")
+			for _, r := range rows {
+				if r[1] == "" {
+					continue
+				}
+				for i, l := range wrap(r[1], f, w-lw-a.px(14), 2) {
+					if fits(textH) {
+						if i == 0 {
+							a.drawText(dst, r[0], f, x, y, th.Dim)
+						}
+						a.drawText(dst, l, f, x+lw+a.px(14), y, th.Text)
 					}
+					y += textH
 				}
 			}
-			y += smallH * 0.4
+			y += a.px(8)
 		case "media":
-			for _, m := range [][3]string{{gi.manual, "F2 / Y   Open manual", "No manual"},
-				{gi.video, "F3 / Select   Play video preview", "No video preview"}} {
-				if m[0] != "" {
-					line(m[1], a.small, th.Text, smallH)
-				} else {
-					line(m[2], a.small, th.Dim, smallH)
+			heading("MEDIA")
+			cx, gap, rowH := x, a.px(6), a.px(th.SmallSize*1.75)
+			for _, m := range []struct {
+				label string
+				have  bool
+			}{{"F2 Manual", gi.manual != ""}, {"F3 Video", gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
+				tw, _ := measure(m.label, a.small)
+				if cx > x && cx+tw+a.px(18) > x+w { // next row
+					cx, y = x, y+rowH+gap
 				}
+				if !fits(rowH) {
+					break
+				}
+				cx += pill(cx, m.label, m.have) + gap
 			}
-			if b.spine == nil {
-				line("No spine art", a.small, th.Dim, smallH)
-			}
-			y += smallH * 0.6
+			y += rowH + a.px(14)
 		case "description":
-			for _, l := range wrap(in.Description, a.small, w, int((bottom-y)/smallH)) {
-				line(l, a.small, th.Dim, smallH)
+			if in.Description == "" {
+				continue
+			}
+			heading("ABOUT")
+			for _, l := range wrap(in.Description, f, w, int((bottom-y)/textH)) {
+				a.drawText(dst, l, f, x, y, dim(th.Text, 0xd0))
+				y += textH
 			}
 		}
 	}

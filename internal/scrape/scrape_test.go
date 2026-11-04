@@ -106,7 +106,8 @@ func TestProvidersAndDownload(t *testing.T) {
 				"synopsis":[{"langue":"fr","text":"Un jeu"},{"langue":"en","text":"A game"}],
 				"dates":[{"region":"jp","text":"1998-01-01"},{"region":"eu","text":"1997-10-01"}],
 				"developpeur":{"id":"1","text":"Dinamic"},"editeur":{"id":"2","text":"Dinamic Multimedia"},
-				"genres":[{"noms":[{"langue":"en","text":"Adventure"}]}]}}}`, srv.URL)
+				"genres":[{"noms":[{"langue":"en","text":"Adventure"}]}],
+				"note":{"text":"16"},"joueurs":{"text":"1"},"rom":{"romsupporttype":"cd-disquette"},"classifications":[{"type":"ESRB","text":"T"},{"type":"PEGI","text":"12"}]}}}`, srv.URL)
 		case r.URL.Path == "/file/manual.php":
 			fmt.Fprint(w, "%PDF-1.4 fake")
 		case r.URL.Path == "/file/video.php":
@@ -171,6 +172,7 @@ func TestProvidersAndDownload(t *testing.T) {
 	}
 	in := LoadInfo(dir, g)
 	if in.Description != "A game" || in.Year != "1997" || in.Developer != "Dinamic" || in.Genre != "Adventure" || !in.Checked.Info ||
+		in.Score != "16" || in.Rating != "PEGI 12" || in.Support != "cd-disquette" || in.Players != "1" ||
 		in.Checked.Extras != box3d|logo { // the missing logo is checked too, so it isn't asked for again
 		t.Fatalf("info: %+v", in)
 	}
@@ -202,6 +204,14 @@ func TestProvidersAndDownload(t *testing.T) {
 	if LoadInfo(Dir(cache), versions[1]).Developer != "Dinamic" {
 		t.Fatal("second version doesn't see the shared info")
 	}
+	// Info saved before rating and score existed is fetched once more, then not again.
+	os.WriteFile(filepath.Join(Dir(cache), "hollywood-monsters.json"), []byte(`{"developer":"Dinamic","checked":{"Cover":true,"Spine":true,"Manual":true,"Video":true,"Info":true}}`), 0o644)
+	before = ssCalls
+	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
+	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
+	if in := LoadInfo(Dir(cache), versions[0]); in.Score != "16" || ssCalls != before+1 {
+		t.Fatalf("old info: %+v after %d calls", in, ssCalls-before)
+	}
 	// A quota reply stops ScreenScraper for the rest of the run, without more calls.
 	before = ssCalls
 	if _, err := ss.Find(ctx, library.Game{Name: "Quota"}); err == nil || !strings.Contains(err.Error(), "quota") {
@@ -223,5 +233,17 @@ func TestRedact(t *testing.T) {
 	got := redact("https://x/api?devid=a&devpassword=b&sspassword=c&ssid=d&romnom=e")
 	if got != "https://x/api?devid=***&devpassword=***&sspassword=***&ssid=***&romnom=e" {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestLDValue(t *testing.T) {
+	for _, s := range []string{"mydev", "p@ss word-with-a-long-tail-0123456789"} {
+		x := EncodeLD(s)
+		if strings.Contains(x, s) || decodeLD(x) != s {
+			t.Fatalf("%q: encoded %q, back %q", s, x, decodeLD(x))
+		}
+	}
+	if decodeLD("not-hex") != "" {
+		t.Fatal("unencoded value accepted")
 	}
 }

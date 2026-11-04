@@ -32,6 +32,7 @@ type Theme struct {
 	Font      string  `toml:"font"` // .ttf/.otf file in the theme folder; empty = built-in
 	FontSize  float64 `toml:"font_size"`
 	SmallSize float64 `toml:"small_size"`
+	Caption   float64 `toml:"caption_size"` // the selected game's name under shelves and the carousel
 	Pad       float64 `toml:"padding"`
 
 	Colors  `toml:"colors"`
@@ -41,6 +42,8 @@ type Theme struct {
 	Pane    Pane    `toml:"pane"`
 	Ring    Ring    `toml:"carousel"`
 	Back    Back    `toml:"background"`
+	Count   Count   `toml:"count"`
+	Box     Box     `toml:"box"`
 
 	Dir string `toml:"-"` // theme folder; "" for built-ins
 }
@@ -57,7 +60,35 @@ type Colors struct {
 	WallTop   Color `toml:"wall_top"`
 	Plank     Color `toml:"plank"`
 	PlankEdge Color `toml:"plank_edge"`
+	CountCol  Color `toml:"count"` // games total; unset = text_dim
 }
+
+// Count is the games total ("12 / 40").
+type Count struct {
+	Format   string  `toml:"format"`   // {shown} and {total} are filled in; "" hides it
+	Position string  `toml:"position"` // see CountPositions
+	Size     float64 `toml:"size"`     // font size; 0 = small_size
+}
+
+// Box is how the selected box behaves: turning over, standing out, and starting its game.
+type Box struct {
+	Flip       bool    `toml:"flip"`        // F4 / X turns the selected box over to show its back
+	Zoom       float64 `toml:"zoom"`        // size of the selected box, 1 = same as the others (1..2)
+	Launch     string  `toml:"launch"`      // what the box does when its game starts: see Launches
+	LaunchTime float64 `toml:"launch_time"` // seconds the launch animation takes (0..5)
+	Media      string  `toml:"media"`       // what "open" slides into the drive: see BoxMedia
+}
+
+// BoxMedia: auto picks each game's from its name and scraped year (and uses its scraped disc
+// art); the others draw that medium for every game.
+var BoxMedia = []string{"auto", "cd", "floppy", "cartridge"}
+
+// Launches: open the case and slide the disc into a slot, fly the box to the middle, or nothing.
+var Launches = []string{"open", "zoom", "none"}
+
+// CountPositions: in the search bar, at the right of the status line, or under the selected
+// game's name (shelf and carousel layouts; grid falls back to search).
+var CountPositions = []string{"search", "status", "caption"}
 
 type Tiles struct {
 	TileW float64 `toml:"tile_width"`
@@ -90,18 +121,31 @@ var BackFits = []string{"cover", "contain", "stretch", "tile", "center"}
 
 // Ring sets up the carousel layout. Boxes use the shelf's box_width / box_height.
 type Ring struct {
-	Spacing    float64 `toml:"spacing"`    // degrees between neighbouring boxes on the ring
-	Radius     float64 `toml:"radius"`     // ring radius; bigger is flatter
-	Reflection float64 `toml:"reflection"` // 0..1 strength of the mirror image under the boxes
-	Art        string  `toml:"art"`        // "box3d" (ScreenScraper 3D box, else the cover) or "cover"
+	Spacing     float64 `toml:"spacing"`     // degrees between neighbouring boxes on the ring
+	Radius      float64 `toml:"radius"`      // ring radius; bigger is flatter
+	Reflection  float64 `toml:"reflection"`  // 0..1 strength of the mirror image under the boxes
+	Art         string  `toml:"art"`         // box3d, cover, logo or marquee (see RingArts)
+	Boxes       string  `toml:"boxes"`       // solid: covers are drawn as 3D boxes (spine on the side); flat: as cards
+	Orientation string  `toml:"orientation"` // horizontal ring, or vertical (a wheel turning top to bottom)
+	Position    string  `toml:"position"`    // vertical ring: center, left or right of the window
 }
+
+// Choices for the carousel settings.
+var (
+	RingArts      = []string{"box3d", "cover", "logo", "marquee"}
+	RingBoxes     = []string{"solid", "flat"}
+	RingOrients   = []string{"horizontal", "vertical"}
+	RingPositions = []string{"center", "left", "right"}
+)
 
 // Pane is the selected game's info panel. Its sections are stacked in the order given;
 // in a pane wider than tall (e.g. at the bottom) the art sits left of the text.
 type Pane struct {
-	Position string   `toml:"position"` // right, left, bottom or none
-	Size     float64  `toml:"size"`     // width for left/right, height for bottom
-	Sections []string `toml:"sections"` // any of PaneSections, in display order
+	Position string   `toml:"position"`   // right, left, bottom or none
+	Size     float64  `toml:"size"`       // width for left/right, height for bottom
+	Sections []string `toml:"sections"`   // any of PaneSections, in display order
+	TitleSz  float64  `toml:"title_size"` // the game's name
+	TextSz   float64  `toml:"text_size"`  // everything else
 }
 
 // Pane positions and sections a theme can pick.
@@ -141,7 +185,7 @@ func (c *Color) UnmarshalText(b []byte) error {
 
 func Default() Theme {
 	return Theme{
-		Name: "Default", Layout: Grid, FontSize: 16, SmallSize: 13, Pad: 20,
+		Name: "Default", Layout: Grid, FontSize: 16, SmallSize: 13, Pad: 20, Caption: 21,
 		Colors: Colors{
 			Bg:        Color{0x16, 0x17, 0x1d, 0xff},
 			Panel:     Color{0x20, 0x22, 0x2b, 0xff},
@@ -158,8 +202,11 @@ func Default() Theme {
 		Tiles: Tiles{TileW: 200, TileH: 150, Gap: 16},
 		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 4, PlankH: 22, Lift: 18},
 		Back:  Back{Fit: "cover"},
-		Ring:  Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d"},
-		Pane:  Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections)}, // clone: toml decodes into it in place
+		Count: Count{Format: "{shown} / {total}", Position: "search"},
+		Box:   Box{Flip: true, Zoom: 1.06, Launch: "open", LaunchTime: 1.6, Media: "auto"},
+		Ring: Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d", Boxes: "solid",
+			Orientation: "horizontal", Position: "center"},
+		Pane: Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections), TitleSz: 24, TextSz: 15}, // clone: toml decodes into it in place
 	}
 }
 
@@ -228,8 +275,23 @@ func decode(t *Theme, b []byte, where string) error {
 	if t.Back.Dim < 0 || t.Back.Dim > 1 {
 		return fmt.Errorf("%s/theme.toml: background dim must be 0..1", where)
 	}
-	if t.Ring.Art != "box3d" && t.Ring.Art != "cover" {
-		return fmt.Errorf("%s/theme.toml: carousel art must be box3d or cover, not %q", where, t.Ring.Art)
+	for _, c := range []struct {
+		key, val string
+		ok       []string
+	}{
+		{"art", t.Ring.Art, RingArts}, {"boxes", t.Ring.Boxes, RingBoxes},
+		{"orientation", t.Ring.Orientation, RingOrients}, {"position", t.Ring.Position, RingPositions},
+	} {
+		if !slices.Contains(c.ok, c.val) {
+			return fmt.Errorf("%s/theme.toml: carousel %s must be one of %v, not %q", where, c.key, c.ok, c.val)
+		}
+	}
+	if !slices.Contains(CountPositions, t.Count.Position) || t.Count.Size < 0 {
+		return fmt.Errorf("%s/theme.toml: count position must be one of %v (and size 0 or more), not %q", where, CountPositions, t.Count.Position)
+	}
+	if !slices.Contains(Launches, t.Box.Launch) || t.Box.Zoom < 1 || t.Box.Zoom > 2 || t.Box.LaunchTime < 0 || t.Box.LaunchTime > 5 ||
+		!slices.Contains(BoxMedia, t.Box.Media) {
+		return fmt.Errorf("%s/theme.toml: box launch must be one of %v, media one of %v, zoom 1..2 and launch_time 0..5 seconds", where, Launches, BoxMedia)
 	}
 	if t.Ring.Spacing < 5 || t.Ring.Spacing > 90 || t.Ring.Radius <= 0 {
 		return fmt.Errorf("%s/theme.toml: carousel spacing must be 5..90 degrees and radius above 0", where)
@@ -244,8 +306,8 @@ func decode(t *Theme, b []byte, where string) error {
 			return fmt.Errorf("%s/theme.toml: unknown pane section %q (use %v)", where, s, PaneSections)
 		}
 	}
-	if t.Pane.Size <= 0 {
-		return fmt.Errorf("%s/theme.toml: pane size must be above 0", where)
+	if t.Pane.Size <= 0 || t.Pane.TitleSz <= 0 || t.Pane.TextSz <= 0 || t.Caption <= 0 {
+		return fmt.Errorf("%s/theme.toml: pane size, title_size, text_size and caption_size must be above 0", where)
 	}
 	return nil
 }

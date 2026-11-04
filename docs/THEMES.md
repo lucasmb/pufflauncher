@@ -22,7 +22,7 @@ Where themes are found:
 | Windows | `%AppData%\pufflauncher\themes\<name>\`                    |
 
 Folders added under **Settings → Extra theme folders** are searched too. A theme whose folder name matches a
-built-in (`retro-shelf`, `showcase`, `carousel`) replaces it. `default` can't be replaced.
+built-in (`retro-shelf`, `showcase`, `carousel`, `arcade-wheel`) replaces it. `default` can't be replaced.
 
 ## 2. Pick it and preview it
 
@@ -44,6 +44,7 @@ layout = "grid"     # grid, spines, fronts or carousel (see Layouts)
 font = ""           # a .ttf/.otf file in the theme folder; empty = built-in font
 font_size = 16      # main text
 small_size = 13     # labels, status line
+caption_size = 21   # the selected game's name under shelves and the carousel
 padding = 20        # space around the edges
 ```
 
@@ -54,7 +55,7 @@ padding = 20        # space around the edges
 | `grid`     | flat tiles with the game's name                                                         | `[grid]`    |
 | `spines`   | boxes on shelves showing their spines; the selected one slides out and turns to its cover | `[shelf]`   |
 | `fronts`   | box fronts on shelves; the selected one lifts and grows                                 | `[shelf]`   |
-| `carousel` | an endless ring of boxes in perspective with a mirror floor                             | `[carousel]` + `[shelf]` box size |
+| `carousel` | an endless ring of boxes (solid 3D or flat), logos or marquees, horizontal or vertical | `[carousel]` + `[shelf]` box size |
 
 ### `[colors]`
 
@@ -102,9 +103,29 @@ plank = ""           # optional picture for the board, stretched along it
 spacing = 22       # degrees between boxes on the ring (5..90): smaller packs more in
 radius = 600       # ring size: bigger is flatter and wider
 reflection = 0.3   # 0..1 mirror image under the boxes; 0 turns it off
-art = "box3d"      # box3d: ScreenScraper's rendered 3D box when the game has one, else the cover
-                   # cover: always the flat cover, turned with the ring
+art = "box3d"      # box3d:   ScreenScraper's rendered 3D box when the game has one, else the cover
+                   # cover:   always the cover
+                   # logo:    the game's logo (ScreenScraper "wheel"); games without one show their name
+                   # marquee: the game's marquee banner; same fallback
+boxes = "solid"    # solid: covers are drawn as real boxes, with the spine on the side facing you
+                   #        (thickness = the [shelf] spine_width : box_width ratio)
+                   # flat:  covers are thin cards
+orientation = "horizontal"  # horizontal: the ring turns left/right, with a mirror floor
+                            # vertical: a wheel turning top to bottom (no reflection)
+position = "center"         # vertical only: center, left or right of the window. At the
+                            # side, far items bend towards that edge, like an arcade wheel
 ```
+
+Logos and marquees are fitted inside `box_width` × `box_height`, keeping their shape. So for a wheel
+of logos, set a wide slot, such as `box_width = 380` and `box_height = 140`. Each kind of art
+has to be downloaded first (**Settings → What to download**: 3D box, Logo, Marquee).
+
+The built-in **Arcade Wheel** theme is a complete example: logos on a vertical wheel at the right edge, the
+selected game's cover and info in a left pane, and its fan art behind everything.
+
+Big libraries are fine: only the boxes on screen are drawn, art loads in the background, and the art of
+games you spun past long ago is dropped to keep GPU memory under about 256 MB (it reloads if they come
+back). Holding an arrow key spins faster the longer you hold it.
 
 The 3D boxes are downloaded when **Settings → What to download → 3D box (ScreenScraper)** is on (it is by
 default).
@@ -145,7 +166,59 @@ The info panel for the selected game.
 position = "right"   # right, left, bottom or none
 size = 340           # width for right/left, height for bottom
 sections = ["art", "title", "details", "media", "description"]   # any of these, in this order; leave one out to hide it
+title_size = 24      # the game's name
+text_size = 15       # everything else in the pane
 ```
+
+- `art`: a fixed frame showing the game's mix image (turn on "Mix image" in settings), else its cover and
+  spine. Once a game stays selected for 4 seconds, its downloaded video plays here instead, muted, if
+  `ffmpeg` and `ffprobe` are installed. The frame keeps its size, so the text below never jumps.
+- `title`: name; source, year and medium; the score as a bar out of 20 and the age rating.
+- `details`: genre, players, developer and publisher, whichever are known.
+- `media`: a chip per kind of media (manual, video, spine, box back, mix), lit when the game has it.
+- `description`: the synopsis, as much as fits.
+
+### `[count]`
+
+The games total.
+
+```toml
+[count]
+format = "{shown} / {total}"   # {shown}: games matching the search, {total}: all games; "" hides it
+position = "search"            # search (right of the search bar), status (right of the status line)
+                               # or caption (beside the selected game's name; shelf and carousel layouts)
+size = 0                       # font size; 0 uses small_size
+```
+
+Its colour is `count` under `[colors]` (unset: `text_dim`).
+
+### `[box]`
+
+What the selected box does.
+
+```toml
+[box]
+flip = true          # F4, X (gamepad) or middle-click turns it over to show its back
+zoom = 1.06          # its size next to the others, 1..2
+launch = "open"      # when its game starts: open (the case swings open and the disc slides into a slot),
+                     # zoom (the box flies to the middle) or none
+launch_time = 1.6    # seconds, 0..5; the game starts once it is done
+media = "auto"       # what "open" slides into the drive: auto, cd, floppy or cartridge
+```
+
+With `media = "auto"` each game gets its own medium: the version tags in its name decide first
+("CD", "Talkie", "FM-Towns", "Sega CD" → CD; "NES", "Mega Drive" → cartridge; "Floppy", "Amiga",
+"Atari ST" → floppy), then ScreenScraper's support type when it names one medium, then its scraped year (before 1994 → floppy), else CD. Its scraped disc art is
+used when it has some. The info pane shows the result under "Medium". A fixed `cd`, `floppy` or
+`cartridge` draws that one for every game.
+
+The back is the game's "Box back" image and the disc its "Disc / floppy" image (turn them on in
+**Settings → What to download**, or put `<game>-back.png` / `<game>-disc.png` in an art folder).
+Games without them get a generated back (name and description) and disc.
+
+A turning box is drawn as a real 3D box. With "Box texture (full wrap)" downloaded, its front, spine and
+back all come from that one image, so they match; otherwise from the cover, spine and back images. On
+the carousel with `art = "box3d"`, the pre-drawn 3D box is swapped for a real one while it turns.
 
 ### `[effects]`
 

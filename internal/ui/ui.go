@@ -32,6 +32,7 @@ type app struct {
 	binOverride string // -scummvm flag; wins over cfg.ScummVM, never saved
 	th          theme.Theme
 	menu        menu
+	quit        bool // set from the settings menu; Update ends the app
 
 	mu       sync.Mutex // guards lib.Games and status; launches/scans run in goroutines
 	lib      *library.Library
@@ -45,13 +46,18 @@ type app struct {
 	sel    int   // index into shown
 	scroll float64
 	cols   int
+	boxK   float64 // shelf box scale from fitShelf
 	// carousel layout: see carousel.go
 	carPos, carTarget float64
 	carSlot           float64 // screen distance between the front box and the next, for dragging
+	lastSpin          uint64  // tick of the last key spin, and how many in a row: holding speeds up
+	spinRun           uint64
 	// mouse
 	wheelX, wheelY float64
 	cursor         [2]int
-	press          *press // left button held down on the main view
+	press          *press        // left button held down on the main view
+	now            atomic.Uint64 // Update calls so far: the clock for art use
+	artBytes       int           // GPU memory held by art (see artBudget)
 	scale          float64
 	w, h           int
 	runes          []rune
@@ -59,6 +65,10 @@ type app struct {
 	lastIdx        int
 
 	font, small *text.GoTextFace
+	countFace   *text.GoTextFace       // the games total, sized by the theme
+	titleFace   *text.GoTextFace       // the info pane's game name
+	paneFace    *text.GoTextFace       // the info pane's text
+	captionFace *text.GoTextFace       // the selected game's name under shelves
 	fontSrc     *text.GoTextFaceSource // built-in font, used when a theme has none
 
 	// theme rendering state
@@ -73,6 +83,17 @@ type app struct {
 	bgImg, plankImg *ebiten.Image
 	bgCur, bgPrev   *ebiten.Image // selected game's background art, and the one fading out
 	bgFade          float64       // 0..1 progress of the cross-fade from bgPrev to bgCur
+	// video preview: see preview.go
+	focusID string // game selected since focusAt
+	focusAt time.Time
+	pv      *preview
+	// the selected box turned over (flipT 0 front .. 1 back), and the launch animation
+	flipID     string // game the flip state belongs to; it resets when the selection moves
+	flipOn     bool
+	flipT      float64
+	flipAt     time.Time // when flipID was selected
+	launchAt   time.Time
+	launchFrom hitRect // where the box was on screen when its game was started
 }
 
 // Run opens the window and blocks until it is closed.
@@ -85,7 +106,7 @@ func Run(lib *library.Library, cfg *config.Config, binOverride string) error {
 	if err != nil {
 		return fmt.Errorf("effects shader: %w", err)
 	}
-	a := &app{cfg: cfg, binOverride: binOverride, lib: lib, scale: 1, cols: 1, lastIdx: -1,
+	a := &app{cfg: cfg, binOverride: binOverride, lib: lib, scale: 1, cols: 1, boxK: 1, lastIdx: -1,
 		fontSrc: src, fx: fx, artCh: make(chan artResult, 64), arts: map[string]*boxArt{}}
 	a.applyTheme()
 	a.refilter()
@@ -146,6 +167,10 @@ func (a *app) applyTheme() {
 	a.th = th
 	a.font = &text.GoTextFace{Source: src, Size: a.px(th.FontSize)}
 	a.small = &text.GoTextFace{Source: src, Size: a.px(th.SmallSize)}
+	a.countFace = &text.GoTextFace{Source: src}
+	a.titleFace = &text.GoTextFace{Source: src}
+	a.paneFace = &text.GoTextFace{Source: src}
+	a.captionFace = &text.GoTextFace{Source: src}
 	for _, img := range []*ebiten.Image{a.bgImg, a.plankImg} {
 		if img != nil {
 			img.Deallocate()
@@ -154,6 +179,7 @@ func (a *app) applyTheme() {
 	a.bgImg, a.plankImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank)
 	a.resetArt()
 	a.scroll = 0
+	a.flipID = "" // a new theme may not flip: start front side up
 	a.snapCarousel()
 }
 
@@ -170,6 +196,9 @@ func (a *app) themeImage(p string) *ebiten.Image {
 }
 
 func (a *app) Update() error {
+	if a.quit {
+		return ebiten.Termination
+	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyF11) {
 		ebiten.SetFullscreen(!ebiten.IsFullscreen())
 	}
@@ -177,6 +206,10 @@ func (a *app) Update() error {
 	defer a.mu.Unlock()
 	a.drainArt()
 	a.animate()
+	a.updatePreview()
+	if a.now.Add(1)%120 == 0 { // PUFFLAUNCHER_LOG=debug: watch speed and memory on big libraries
+		slog.Debug("perf", "tps", int(ebiten.ActualTPS()), "fps", int(ebiten.ActualFPS()), "art", len(a.arts), "artMB", a.artBytes>>20)
+	}
 	if a.busy.Load() {
 		return nil // a game is starting or running; ignore input
 	}
@@ -247,6 +280,14 @@ func (a *app) Update() error {
 	if inpututil.IsKeyJustPressed(ebiten.KeyF3) || padPressed(ebiten.StandardGamepadButtonCenterLeft) {
 		a.openMedia("video")
 	}
+	if (inpututil.IsKeyJustPressed(ebiten.KeyF4) || padPressed(ebiten.StandardGamepadButtonRightLeft)) && a.th.Box.Flip && n > 0 {
+		a.flipOn = !a.flipOn
+	}
+	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonMiddle) && a.th.Box.Flip {
+		if r := a.hit(ebiten.CursorPosition()); r != nil && r.i == a.sel {
+			a.flipOn = !a.flipOn
+		}
+	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyF5) {
 		a.rescan()
 	}
@@ -258,8 +299,13 @@ func (a *app) launch() {
 	if len(a.shown) == 0 {
 		return
 	}
-	bin, err := a.bin()
+	o, err := launchOpts(a.cfg)
 	if err != nil {
+		a.status = err.Error() + " (set it in settings: Tab)"
+		return
+	}
+	bin, err := a.bin()
+	if err != nil && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
 		a.status = err.Error() + " (set it in settings: Tab)"
 		return
 	}
@@ -268,9 +314,23 @@ func (a *app) launch() {
 	}
 	idx := a.shown[a.sel]
 	g := a.lib.Games[idx] // copy: Command fills GameID/Name, written back when done
+	a.launchAt, a.launchFrom = time.Now(), hitRect{}
+	for _, r := range a.rects {
+		if r.i == a.sel {
+			a.launchFrom = r
+			break
+		}
+	}
+	animEnd := a.launchAt
+	if a.th.Box.Launch != "none" {
+		animEnd = animEnd.Add(time.Duration(a.th.Box.LaunchTime * float64(time.Second)))
+	}
 	a.status = "Starting " + g.Name + "…"
 	var extra []string
 	if a.cfg.PlayFullscreen {
+		if !ebiten.IsFullscreen() {
+			a.launchFrom = hitRect{} // the window is about to change size: the box's old place means nothing
+		}
 		// Couch mode: go fullscreen first, so the switch to fullscreen ScummVM and the
 		// return after quitting both land on a fullscreen screen with no desktop in between.
 		ebiten.SetFullscreen(true)
@@ -280,11 +340,10 @@ func (a *app) launch() {
 	a.playing = &shown
 	go func() {
 		defer a.busy.Store(false)
-		cmd, cleanup, err := a.lib.Command(bin, &g, library.LaunchOpts{
-			Extra:    extra,
-			Progress: func(n string) { a.setStatus("Preparing " + n) },
-		})
+		o.Extra, o.Progress = extra, func(n string) { a.setStatus("Preparing " + n) }
+		cmd, cleanup, err := a.lib.Command(bin, &g, o)
 		if err == nil {
+			time.Sleep(time.Until(animEnd)) // let the box animation finish before the game window covers it
 			a.setStatus("Playing " + g.Name)
 			slog.Info("launch", "game", g.Name, "cmd", cmd.Args)
 			start := time.Now()
@@ -341,7 +400,7 @@ func (a *app) scrapeArt() {
 				key := library.ArtKey(g.Name)
 				for _, o := range a.lib.Games { // reload art and info for every version of this game
 					if library.ArtKey(o.Name) == key {
-						delete(a.arts, o.ID)
+						a.dropArt(o.ID) // frees its images; they reload with the new media
 						delete(a.infos, o.ID)
 					}
 				}
@@ -356,8 +415,13 @@ func (a *app) scrapeArt() {
 
 // rescan runs Library.Scan on a copy so the UI keeps drawing. Caller holds a.mu.
 func (a *app) rescan() {
-	bin, err := a.bin()
+	o, err := launchOpts(a.cfg)
 	if err != nil {
+		a.status = err.Error() + " (set it in settings: Tab)"
+		return
+	}
+	bin, err := a.bin()
+	if err != nil && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
 		a.status = err.Error() + " (set it in settings: Tab)"
 		return
 	}
@@ -386,6 +450,14 @@ func (a *app) rescan() {
 		a.refilter()
 		a.status = fmt.Sprintf("Found %d games", len(a.lib.Games))
 	}()
+}
+
+// launchOpts finds RetroArch and its ScummVM core when settings choose them.
+func launchOpts(c *config.Config) (o library.LaunchOpts, err error) {
+	if c.Runner == "retroarch" {
+		o.RetroArch, o.Core, err = scummvm.FindRetroArch(c.RetroArch, c.RetroArchCore)
+	}
+	return o, err
 }
 
 func (a *app) bin() (string, error) { return scummvm.Find(cmp.Or(a.binOverride, a.cfg.ScummVM)) }
