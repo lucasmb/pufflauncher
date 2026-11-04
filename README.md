@@ -53,7 +53,7 @@ make help                            # test, race, vet, fmt-check, check, cross,
 ```
 
 **Keys:** arrows / D-pad move, Enter / A launches, type to search, Tab / Start opens settings, F11 toggles
-fullscreen. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
+fullscreen. F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
 viewer. The pane on the right shows the selected game's cover, spine, info, and which media it has.
 
 **Mouse:** the wheel moves the selection (a row at a time; in the carousel, a box). Click selects, and a

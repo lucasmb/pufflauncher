@@ -138,7 +138,7 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		r = math.Min(a.px(ring.Radius)*f, math.Max((avail-bh)/2, bh))
 	} else {
 		// fill the height (box_width / box_height set the shape), so it reads from the couch
-		f := avail * 0.62 / (bh * (1.08 + 0.4*refl))
+		f := avail * 0.62 / (bh * (1.08 + 0.4*refl)) / th.Box.Zoom // the front box grows by zoom
 		bw, bh = bw*f, bh*f
 		r = a.px(ring.Radius) * bh / a.px(th.Shelf.BoxH)
 	}
@@ -160,7 +160,6 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			c.vx = cx0
 		}
 	}
-	depth := bw * th.Shelf.SpineW / th.Shelf.BoxW
 
 	base := int(math.Round(a.carPos))
 	lo, hi := slots(n, int(88/ring.Spacing))
@@ -184,8 +183,11 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		}
 		bright := float32(1 - 0.55*ctr.z/(2*r))
 		b := a.artFor(g)
+		turning := i == a.sel && a.flipT > 0
 		img, w, h, solid := a.coverImg(g), bw, bh, ring.Boxes == "solid"
 		switch {
+		case ring.Art == "box3d" && turning:
+			solid = true // a pre-drawn 3D box can't turn: build a real one from its art
 		case ring.Art == "box3d" && b.ring != nil:
 			// already drawn in 3D: face the camera, keep its own shape
 			img, solid = b.ring, false
@@ -201,36 +203,32 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			fit := math.Min(bw/float64(s.Dx()), bh/float64(s.Dy()))
 			w, h = float64(s.Dx())*fit, float64(s.Dy())*fit
 		}
-		if vertical { // the one in front stands out a little
-			pop := 1 + 0.15*math.Max(0, 1-math.Abs(ang)/step)
-			w, h = w*pop, h*pop
-		}
-		hx, hy := ex.mul(w/2), ey.mul(h/2)
-		tl, tr := ctr.sub(hx).sub(hy), ctr.add(hx).sub(hy)
-		bl, br := ctr.sub(hx).add(hy), ctr.add(hx).add(hy)
-		it := item{i: i, k: base + k - int(math.Round(a.carTarget)), z: ctr.z}
+		pop := 1 + (th.Box.Zoom-1)*math.Max(0, 1-math.Abs(ang)/step) // the one in front stands out
+		w, h = w*pop, h*pop
+		it := item{i: i, k: base + k - int(math.Round(a.carTarget))}
 		if solid {
-			d := in.mul(depth)
-			eye := c.pos()
-			spine := a.spineImg(g)
-			cv := img.Bounds()
-			edge := float64(cv.Dy()) * 0.03 // the cover's top / bottom rows, stretched over the lids
-			if ex.mul(-1).dot(eye.sub(tl)) > 0 {
-				it.faces = append(it.faces, whole(spine, tl.add(d), tl, bl.add(d), bl, bright*0.62))
+			sk, ratio := a.skinFor(g, turning)
+			depth := w * ratio
+			if turning {
+				a.turn(&ctr, &ex, &in, depth)
 			}
-			if ex.dot(eye.sub(tr)) > 0 {
-				it.faces = append(it.faces, whole(spine, tr, tr.add(d), br, br.add(d), bright*0.62))
+			it.faces = solidFaces(sk, ctr, ex, ey, in, w, h, depth, c.pos(), bright)
+		} else {
+			flipped := false
+			if turning { // a flat card turns about its own plane
+				fs, fc := math.Sincos(ease(a.flipT) * math.Pi)
+				ex, flipped = ex.mul(fc).add(in.mul(fs)), fc < 0
 			}
-			if ey.mul(-1).dot(eye.sub(tl)) > 0 {
-				it.faces = append(it.faces, face{img, tl.add(d), tr.add(d), tl, tr,
-					float64(cv.Min.X), float64(cv.Min.Y), float64(cv.Max.X), float64(cv.Min.Y) + edge, bright * 0.78})
-			}
-			if ey.dot(eye.sub(bl)) > 0 {
-				it.faces = append(it.faces, face{img, bl, br, bl.add(d), br.add(d),
-					float64(cv.Min.X), float64(cv.Max.Y) - edge, float64(cv.Max.X), float64(cv.Max.Y), bright * 0.5})
+			hx, hy := ex.mul(w/2), ey.mul(h/2)
+			tl, tr := ctr.sub(hx).sub(hy), ctr.add(hx).sub(hy)
+			bl, br := ctr.sub(hx).add(hy), ctr.add(hx).add(hy)
+			if flipped { // seen from behind: left and right swap so the back reads right
+				it.faces = append(it.faces, whole(a.backImg(g), tr, tl, br, bl, bright))
+			} else {
+				it.faces = append(it.faces, whole(img, tl, tr, bl, br, bright))
 			}
 		}
-		it.faces = append(it.faces, whole(img, tl, tr, bl, br, bright))
+		it.z = ctr.z
 		items = append(items, it)
 	}
 	slices.SortFunc(items, func(p, q item) int { return cmp.Compare(q.z, p.z) }) // far first

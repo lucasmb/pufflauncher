@@ -26,6 +26,11 @@ spacing = 16
 radius = 900
 boxes = "flat"
 
+[box]
+zoom = 1.15       # the logo in front stands out
+flip = false      # logos have no back
+launch = "zoom"
+
 [background]
 game_art = ["fanart", "screenshot"]
 dim = 0.55
@@ -36,4 +41,4 @@ vignette = 0.5
 [pane]
 position = "left"
 size = 520
-sections = ["art", "title", "details", "description"]
+sections = ["art", "title", "details", "media", "description"]

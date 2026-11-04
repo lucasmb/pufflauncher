@@ -106,7 +106,8 @@ func TestProvidersAndDownload(t *testing.T) {
 				"synopsis":[{"langue":"fr","text":"Un jeu"},{"langue":"en","text":"A game"}],
 				"dates":[{"region":"jp","text":"1998-01-01"},{"region":"eu","text":"1997-10-01"}],
 				"developpeur":{"id":"1","text":"Dinamic"},"editeur":{"id":"2","text":"Dinamic Multimedia"},
-				"genres":[{"noms":[{"langue":"en","text":"Adventure"}]}]}}}`, srv.URL)
+				"genres":[{"noms":[{"langue":"en","text":"Adventure"}]}],
+				"note":{"text":"16"},"joueurs":{"text":"1"},"rom":{"romsupporttype":"cd-disquette"},"classifications":[{"type":"ESRB","text":"T"},{"type":"PEGI","text":"12"}]}}}`, srv.URL)
 		case r.URL.Path == "/file/manual.php":
 			fmt.Fprint(w, "%PDF-1.4 fake")
 		case r.URL.Path == "/file/video.php":
@@ -171,6 +172,7 @@ func TestProvidersAndDownload(t *testing.T) {
 	}
 	in := LoadInfo(dir, g)
 	if in.Description != "A game" || in.Year != "1997" || in.Developer != "Dinamic" || in.Genre != "Adventure" || !in.Checked.Info ||
+		in.Score != "16" || in.Rating != "PEGI 12" || in.Support != "cd-disquette" || in.Players != "1" ||
 		in.Checked.Extras != box3d|logo { // the missing logo is checked too, so it isn't asked for again
 		t.Fatalf("info: %+v", in)
 	}
@@ -201,6 +203,14 @@ func TestProvidersAndDownload(t *testing.T) {
 	}
 	if LoadInfo(Dir(cache), versions[1]).Developer != "Dinamic" {
 		t.Fatal("second version doesn't see the shared info")
+	}
+	// Info saved before rating and score existed is fetched once more, then not again.
+	os.WriteFile(filepath.Join(Dir(cache), "hollywood-monsters.json"), []byte(`{"developer":"Dinamic","checked":{"Cover":true,"Spine":true,"Manual":true,"Video":true,"Info":true}}`), 0o644)
+	before = ssCalls
+	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
+	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
+	if in := LoadInfo(Dir(cache), versions[0]); in.Score != "16" || ssCalls != before+1 {
+		t.Fatalf("old info: %+v after %d calls", in, ssCalls-before)
 	}
 	// A quota reply stops ScreenScraper for the rest of the run, without more calls.
 	before = ssCalls

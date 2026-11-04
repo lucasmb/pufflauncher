@@ -44,6 +44,7 @@ layout = "grid"     # grid, spines, fronts or carousel (see Layouts)
 font = ""           # a .ttf/.otf file in the theme folder; empty = built-in font
 font_size = 16      # main text
 small_size = 13     # labels, status line
+caption_size = 21   # the selected game's name under shelves and the carousel
 padding = 20        # space around the edges
 ```
 
@@ -165,7 +166,59 @@ The info panel for the selected game.
 position = "right"   # right, left, bottom or none
 size = 340           # width for right/left, height for bottom
 sections = ["art", "title", "details", "media", "description"]   # any of these, in this order; leave one out to hide it
+title_size = 24      # the game's name
+text_size = 15       # everything else in the pane
 ```
+
+- `art`: a fixed frame showing the game's mix image (turn on "Mix image" in settings), else its cover and
+  spine. Once a game stays selected for 4 seconds, its downloaded video plays here instead, muted, if
+  `ffmpeg` and `ffprobe` are installed. The frame keeps its size, so the text below never jumps.
+- `title`: name; source, year and medium; the score as a bar out of 20 and the age rating.
+- `details`: genre, players, developer and publisher, whichever are known.
+- `media`: a chip per kind of media (manual, video, spine, box back, mix), lit when the game has it.
+- `description`: the synopsis, as much as fits.
+
+### `[count]`
+
+The games total.
+
+```toml
+[count]
+format = "{shown} / {total}"   # {shown}: games matching the search, {total}: all games; "" hides it
+position = "search"            # search (right of the search bar), status (right of the status line)
+                               # or caption (beside the selected game's name; shelf and carousel layouts)
+size = 0                       # font size; 0 uses small_size
+```
+
+Its colour is `count` under `[colors]` (unset: `text_dim`).
+
+### `[box]`
+
+What the selected box does.
+
+```toml
+[box]
+flip = true          # F4, X (gamepad) or middle-click turns it over to show its back
+zoom = 1.06          # its size next to the others, 1..2
+launch = "open"      # when its game starts: open (the case swings open and the disc slides into a slot),
+                     # zoom (the box flies to the middle) or none
+launch_time = 1.6    # seconds, 0..5; the game starts once it is done
+media = "auto"       # what "open" slides into the drive: auto, cd, floppy or cartridge
+```
+
+With `media = "auto"` each game gets its own medium: the version tags in its name decide first
+("CD", "Talkie", "FM-Towns", "Sega CD" → CD; "NES", "Mega Drive" → cartridge; "Floppy", "Amiga",
+"Atari ST" → floppy), then ScreenScraper's support type when it names one medium, then its scraped year (before 1994 → floppy), else CD. Its scraped disc art is
+used when it has some. The info pane shows the result under "Medium". A fixed `cd`, `floppy` or
+`cartridge` draws that one for every game.
+
+The back is the game's "Box back" image and the disc its "Disc / floppy" image (turn them on in
+**Settings → What to download**, or put `<game>-back.png` / `<game>-disc.png` in an art folder).
+Games without them get a generated back (name and description) and disc.
+
+A turning box is drawn as a real 3D box. With "Box texture (full wrap)" downloaded, its front, spine and
+back all come from that one image, so they match; otherwise from the cover, spine and back images. On
+the carousel with `art = "box3d"`, the pre-drawn 3D box is swapped for a real one while it turns.
 
 ### `[effects]`
 

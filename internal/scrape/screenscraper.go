@@ -176,6 +176,14 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 				Genres      []struct {
 					Noms []ssText `json:"noms"`
 				} `json:"genres"`
+				Note    ssText `json:"note"`
+				Joueurs ssText `json:"joueurs"`
+				Rom     struct {
+					Support string `json:"romsupporttype"`
+				} `json:"rom"`
+				Classifications []struct {
+					Type, Text string
+				} `json:"classifications"`
 			} `json:"jeu"`
 		} `json:"response"`
 	}
@@ -222,6 +230,16 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 		Description: pickText(mj.Synopsis, false, ssLangs),
 		Developer:   mj.Developpeur.Text,
 		Publisher:   mj.Editeur.Text,
+		Score:       mj.Note.Text,
+		Support:     mj.Rom.Support,
+		Players:     mj.Joueurs.Text,
+	}
+	for _, sys := range []string{"PEGI", "ESRB", "USK", "CERO"} { // first rating system it has, in this order
+		for _, c := range mj.Classifications {
+			if c.Type == sys && info.Rating == "" {
+				info.Rating = sys + " " + c.Text
+			}
+		}
 	}
 	if d := pickText(mj.Dates, true, ssRegions); len(d) >= 4 {
 		info.Year = d[:4]

@@ -256,10 +256,20 @@ type Info struct {
 	Developer   string `json:"developer,omitempty"`
 	Publisher   string `json:"publisher,omitempty"`
 	Genre       string `json:"genre,omitempty"`
+	Rating      string `json:"rating,omitempty"`  // age rating, e.g. "PEGI 12"
+	Score       string `json:"score,omitempty"`   // review score out of 20 (ScreenScraper's "note")
+	Players     string `json:"players,omitempty"` // e.g. "1" or "1-2"
+	Support     string `json:"support,omitempty"` // what it shipped on, ScreenScraper's romsupporttype, e.g. "cd-disquette"
+	// Version is the infoVersion it was fetched with; older info is asked for once more.
+	Version int `json:"version,omitempty"`
 	// Checked is what a provider able to supply it has already been asked for,
 	// so games it has no manual/video/info for are not re-queried every run.
 	Checked Need `json:"checked"`
 }
+
+// infoVersion goes up when Info gains fields, so games scraped before get them on the next run.
+// 1: rating and score. 2: support. 3: players.
+const infoVersion = 3
 
 // LoadInfo reads g's saved info; a missing or broken file is empty info.
 func LoadInfo(dir string, g library.Game) Info {
@@ -361,6 +371,9 @@ func Game(ctx context.Context, g library.Game, need Need, providers []Provider, 
 			}
 			// a failed download is not "checked": it is retried next run
 			info.Checked.Info = info.Checked.Info || asked.Info
+			if asked.Info {
+				info.Version = infoVersion
+			}
 			info.Checked.Manual = info.Checked.Manual || asked.Manual && (r.Manual == "" || got.Manual)
 			info.Checked.Video = info.Checked.Video || asked.Video && (r.Video == "" || got.Video)
 			info.Checked.Extras |= done
