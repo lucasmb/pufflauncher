@@ -229,7 +229,7 @@ var imageExts = []string{".png", ".jpg", ".webp"} // what download saves
 
 // names are the file name stems g's media may have: the shared art key, then the
 // game id that older versions saved under.
-func names(g library.Game) []string { return []string{library.ArtKey(g.Name), g.ID} }
+func names(g library.Game) []string { return []string{library.ArtKey(g), g.ID} }
 
 // Media returns g's downloaded manual, video or extra image ("manual", "video" or an
 // Extra.Name) in dir, or "".
@@ -322,7 +322,7 @@ func (n Need) or(m Need) Need {
 func Game(ctx context.Context, g library.Game, need Need, providers []Provider, dir string) (got Need, err error) {
 	var errs []error
 	fail := func(p Provider, err error) { errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err)) }
-	info, key := LoadInfo(dir, g), library.ArtKey(g.Name)
+	info, key := LoadInfo(dir, g), library.ArtKey(g)
 	for _, p := range providers {
 		asked := need.and(p.Supplies())
 		if !asked.any() {

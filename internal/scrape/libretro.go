@@ -40,6 +40,9 @@ func (l *Libretro) Name() string   { return "libretro" }
 func (l *Libretro) Supplies() Need { return Need{Cover: true} }
 
 func (l *Libretro) Find(ctx context.Context, g library.Game) (Result, error) {
+	if g.Sys() != library.ScummVM {
+		return Result{}, ErrNotFound // shortcut: only the ScummVM thumbnail set is wired in; add the DOS/SNES repos if ScreenScraper isn't enough
+	}
 	l.once.Do(func() { l.err = l.load(ctx) })
 	if l.err != nil {
 		return Result{}, l.err

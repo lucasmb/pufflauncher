@@ -15,6 +15,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/lucasmb/pufflauncher/internal/config"
+	"github.com/lucasmb/pufflauncher/internal/library"
 	"github.com/lucasmb/pufflauncher/internal/scrape"
 	"github.com/lucasmb/pufflauncher/internal/scummvm"
 	"github.com/lucasmb/pufflauncher/internal/theme"
@@ -43,10 +44,59 @@ type menu struct {
 	picking     bool // native folder dialog is open
 	buf, err    string
 	editRow     row
-	dirsChanged bool // game folders changed: rescan on close
+	dirsChanged bool                // game folders changed: rescan on close
+	page        int                 // open settings page, 1-based; 0 = the list of pages
+	scrapeSys   string              // system "Download missing media" is for; "" = all
+	cores       map[string][]string // installed RetroArch cores per system, see coresOf
 }
 
+// page is one settings page: the top list shows their titles.
+type page struct {
+	title string
+	rows  []row
+}
+
+// menuRows are the rows on screen: the list of pages, or the open page's rows.
 func (a *app) menuRows() []row {
+	pages := a.menuPages()
+	m := &a.menu
+	if m.page == 0 || m.page > len(pages) {
+		m.page = 0
+		rows := []row{{label: "Sections", header: true}}
+		for i, p := range pages {
+			rows = append(rows, row{label: p.title, value: "›", ok: func() {
+				m.page, m.sel, m.scroll = i+1, firstRow(pages[i].rows), 0
+			}})
+		}
+		return append(rows,
+			row{label: "", header: true},
+			row{label: "Close", ok: a.closeMenu, hint: "Enter: save settings and close (also Esc / Tab)"},
+			row{label: "Quit pufflauncher", ok: func() { a.closeMenu(); a.quit = true }})
+	}
+	return pages[m.page-1].rows
+}
+
+// menuBack leaves an open page for the page list, or closes the menu from the list.
+func (a *app) menuBack() {
+	m := &a.menu
+	if m.page == 0 {
+		a.closeMenu()
+		return
+	}
+	m.sel, m.page, m.scroll = m.page, 0, 0 // the list row of the page left
+}
+
+// firstRow is the first row that isn't a heading.
+func firstRow(rows []row) int {
+	for i, r := range rows {
+		if !r.header {
+			return i
+		}
+	}
+	return 0
+}
+
+func (a *app) menuPages() []page {
 	c := a.cfg
 	themes := theme.List(c.ThemeSearchDirs())
 	cur := 0
@@ -80,30 +130,18 @@ func (a *app) menuRows() []row {
 				return nil
 			}},
 	}
-	rows = append(rows, a.dirRows("Game folders", &c.GameDirs, true)...)
+	pages := []page{{"Appearance", rows}}
+
+	rows = a.dirRows("Game folders (each holds scummvm/, dos/, snes/, psx/… as in ES-DE)", &c.GameDirs, true)
 	rows = append(rows, a.dirRows("Art folders (covers, spines)", &c.AssetDirs, false)...)
 	rows = append(rows, a.dirRows("Extra theme folders", &c.ThemeDirs, false)...)
 
-	auto := "auto"
-	if p, err := scummvm.Find(""); err == nil {
-		auto = "auto: " + p
+	pages = append(pages, page{"Folders", rows})
+	pages = append(pages, page{"Emulators", a.emulatorRows()})
+
+	rows = []row{
+		{label: "Scrapers, in the order they are tried", header: true},
 	}
-	rows = append(rows,
-		row{label: "ScummVM", header: true},
-		row{label: "Program path", value: cmp.Or(c.ScummVM, auto), edit: &c.ScummVM, commit: fileCheck(&c.ScummVM)},
-		row{label: "Run games with", value: "‹ " + map[bool]string{true: "RetroArch (ScummVM core)", false: "ScummVM"}[c.Runner == "retroarch"] + " ›",
-			hint: "←→: play with standalone ScummVM or RetroArch's ScummVM core (scanning still uses ScummVM)",
-			step: func(int) {
-				if c.Runner == "retroarch" {
-					c.Runner = ""
-				} else {
-					c.Runner = "retroarch"
-				}
-			}},
-		row{label: "RetroArch path", value: cmp.Or(c.RetroArch, "auto"), edit: &c.RetroArch, commit: fileCheck(&c.RetroArch)},
-		row{label: "ScummVM core path", value: cmp.Or(c.RetroArchCore, "auto"), edit: &c.RetroArchCore, commit: fileCheck(&c.RetroArchCore)},
-		row{label: "Scrapers, in the order they are tried", header: true},
-	)
 	sc := &c.Scrapers
 	for i, n := range sc.Order {
 		value := "‹ move ›"
@@ -145,13 +183,95 @@ func (a *app) menuRows() []row {
 		row{label: "Scrape with", value: "‹ " + cmp.Or(sc.Use, "all, in order") + " ›",
 			hint: "←→: pick one provider or all · one provider only fills gaps, it never replaces art",
 			step: func(d int) { sc.Use = uses[(useIdx+d+len(uses))%len(uses)] }},
-		row{label: "", header: true},
-		row{label: "Download missing media", ok: func() { a.closeMenu(); a.scrapeArt() }},
-		row{label: "Rescan games now", ok: func() { a.closeMenu(); a.rescan() }},
-		row{label: "Close", ok: a.closeMenu},
-		row{label: "Quit pufflauncher", ok: func() { a.closeMenu(); a.quit = true }},
 	)
+	pages = append(pages, page{"Scraping", rows})
+
+	sys := a.menu.scrapeSys
+	targets := append([]string{""}, a.present...)
+	pages = append(pages, page{"Media and scanning", []row{
+		{label: "Media (online)", header: true},
+		{label: "Download for", value: "‹ " + cmp.Or(label(sys), "all systems") + " ›",
+			hint: "←→: download media for every system, or just one",
+			step: func(d int) { a.menu.scrapeSys = cycle(targets, sys, d) }},
+		{label: "Download missing box art and media", ok: func() { a.closeMenu(); a.scrapeArt(sys) },
+			hint: "Enter: look up only what is still missing (with the Scraping page's providers) · never re-downloads · does not rescan"},
+		row{label: "Games (on disk)", header: true},
+		row{label: "Rescan game folders", ok: func() { a.closeMenu(); a.rescan() },
+			hint: "Enter: find added and removed games in your game folders (also F5) · downloads nothing"},
+	}})
+	return pages
+}
+
+// emulatorRows is the Emulators page: for each system on the systems page, what plays it
+// (auto, its standalone program, or an installed RetroArch core) and that program's path.
+func (a *app) emulatorRows() []row {
+	c := a.cfg
+	rows := []row{
+		{label: "RetroArch", header: true},
+		{label: "RetroArch path", value: cmp.Or(c.RetroArch, "auto"), edit: &c.RetroArch, commit: fileCheck(&c.RetroArch)},
+	}
+	for _, sys := range a.present {
+		cores := a.coresOf(sys)
+		opts := []string{"", library.Standalone}
+		for _, p := range cores {
+			opts = append(opts, coreName(p))
+		}
+		cur := c.Emulators[sys]
+		rows = append(rows,
+			row{label: label(sys), header: true},
+			row{label: "Run all games with", value: "‹ " + emulatorName(cur, sys, cores) + " ›",
+				hint: "←→: auto, the standalone program below, or an installed RetroArch core · applies to every " + label(sys) + " game",
+				step: func(d int) { c.Emulators[sys] = cycle(opts, cur, d) }})
+		if sys == library.ScummVM {
+			auto := "auto"
+			if p, err := scummvm.Find(""); err == nil {
+				auto = "auto: " + p
+			}
+			rows = append(rows, row{label: "Standalone program (also scans games)", value: cmp.Or(c.ScummVM, auto), edit: &c.ScummVM, commit: fileCheck(&c.ScummVM)})
+			continue
+		}
+		prog := c.Programs[sys]
+		rows = append(rows, row{label: "Standalone program", value: cmp.Or(prog, map[bool]string{true: "auto: dosbox", false: "none"}[sys == library.DOS]),
+			edit: &prog, hint: "Enter: type the emulator's path; it is run as <program> <game file>", commit: func(v string) error {
+				if err := fileCheck(&prog)(v); err != nil {
+					return err
+				}
+				c.Programs[sys] = prog
+				return nil
+			}})
+	}
+	if len(a.present) == 0 {
+		rows = append(rows, row{label: "No system folders found in your game folders yet", header: true})
+	}
 	return rows
+}
+
+// coresOf lists the RetroArch cores installed for sys, looked up once per menu opening.
+func (a *app) coresOf(sys string) []string {
+	if a.menu.cores == nil {
+		a.menu.cores = map[string][]string{}
+	}
+	cs, ok := a.menu.cores[sys]
+	if !ok {
+		cs = scummvm.InstalledCores(library.SystemOf(sys).Cores)
+		a.menu.cores[sys] = cs
+	}
+	return cs
+}
+
+// emulatorName shows an `emulators` value: what auto resolves to, standalone, or a core.
+func emulatorName(v, sys string, cores []string) string {
+	switch {
+	case v == library.Standalone:
+		return "standalone program"
+	case v != "":
+		return coreName(v) + " (RetroArch)"
+	case sys == library.ScummVM || sys == library.DOS:
+		return "auto: standalone program"
+	case len(cores) > 0:
+		return "auto: " + coreName(cores[0]) + " (RetroArch)"
+	}
+	return "auto: no core installed"
 }
 
 func (a *app) dirRows(title string, list *[]string, games bool) []row {
@@ -175,6 +295,17 @@ func (a *app) dirRows(title string, list *[]string, games bool) []row {
 }
 
 // fileCheck stores an edited program/core path if a file exists there; empty means auto.
+// coreName shows a core path or name as its short name ("snes9x").
+func coreName(p string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)), "_libretro")
+}
+
+// cycle steps cur through opts; a value not in opts (a typed path) restarts at the first.
+func cycle(opts []string, cur string, d int) string {
+	i := max(slices.Index(opts, cur), 0)
+	return opts[(i+d+len(opts))%len(opts)]
+}
+
 func fileCheck(dst *string) func(string) error {
 	return func(s string) error {
 		if s != "" {
@@ -195,7 +326,7 @@ func mask(s string) string {
 }
 
 func (a *app) openMenu() {
-	a.menu = menu{open: true, sel: 1}
+	a.menu = menu{open: true, sel: 1, scrapeSys: a.system}
 }
 
 // closeMenu saves the config and rescans if game folders changed. Caller holds a.mu.
@@ -209,6 +340,7 @@ func (a *app) closeMenu() {
 	slog.Info("settings saved", "path", a.cfg.Path())
 	a.status = "Settings saved to " + a.cfg.Path()
 	a.resetArt() // art folders may have changed
+	a.refreshPresent()
 	if a.menu.dirsChanged {
 		a.rescan()
 	}
@@ -236,8 +368,10 @@ func (a *app) updateMenu() {
 	m.sel = min(m.sel, len(rows)-1)
 	r := rows[m.sel]
 	switch {
-	case in.menu || in.back:
+	case in.menu:
 		a.closeMenu()
+	case in.back:
+		a.menuBack()
 	case in.up:
 		moveSel(-1)
 	case in.down:
@@ -358,7 +492,7 @@ func (a *app) menuMouse(rows []row, moveSel func(int)) {
 		m.sel = i
 	}
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
-		a.closeMenu()
+		a.menuBack()
 		return
 	}
 	if !inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
@@ -402,7 +536,11 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 	g := a.menuGeom()
 	pw, px, top, bottom := g.pw, g.px, g.top, g.bottom
 	vector.FillRect(screen, float32(px), float32(top), float32(pw), float32(bottom-top), th.Panel, false)
-	a.drawText(screen, "Settings", a.font, px+a.px(20), top+a.px(16), th.Accent)
+	title := "Settings"
+	if pages := a.menuPages(); m.page > 0 && m.page <= len(pages) {
+		title += " › " + pages[m.page-1].title
+	}
+	a.drawText(screen, title, a.font, px+a.px(20), top+a.px(16), th.Accent)
 
 	lineH, listTop, listBottom := g.lineH, g.listTop, g.listBottom
 	// keep the selected row in view
@@ -445,7 +583,10 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 		a.drawText(clip, value, a.font, px+pw-a.px(24)-vw, y+a.px(6), th.Dim)
 	}
 
-	hint := "↑↓ move   Enter: change   ←→: cycle   Del: remove folder   Esc/Tab: save & close"
+	hint := "↑↓ move   Enter: change   ←→: cycle   Del: remove folder   Esc/right-click: back   Tab: save & close"
+	if m.page == 0 {
+		hint = "↑↓ move   Enter: open section   Esc/Tab: save & close"
+	}
 	if m.picking {
 		hint = "Choose a folder in the dialog window…"
 	} else if rows[m.sel].hint != "" && !m.editing {

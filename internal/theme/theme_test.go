@@ -73,3 +73,12 @@ func TestBadBox(t *testing.T) {
 		}
 	}
 }
+
+func TestPixelLaunch(t *testing.T) {
+	d := t.TempDir()
+	os.MkdirAll(filepath.Join(d, "pix"), 0o755)
+	os.WriteFile(filepath.Join(d, "pix", "theme.toml"), []byte("[box]\nlaunch = \"pixel\"\n"), 0o644)
+	if th, err := Load("pix", []string{d}); err != nil || th.Box.Launch != "pixel" {
+		t.Fatalf("pixel launch: %v", err)
+	}
+}

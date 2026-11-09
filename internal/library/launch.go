@@ -10,8 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/lucasmb/pufflauncher/internal/archive"
+	"github.com/lucasmb/pufflauncher/internal/config"
 	"github.com/lucasmb/pufflauncher/internal/mount"
 	"github.com/lucasmb/pufflauncher/internal/scummvm"
 )
@@ -21,16 +24,89 @@ type LaunchOpts struct {
 	ForceExtract bool              // skip the squashfuse fast path even when available
 	Extra        []string          // scummvm args for every game (e.g. --fullscreen), before per-game Args
 	Progress     func(name string) // called per extracted file
-	// RetroArch and Core, when set, play with RetroArch's ScummVM core instead of scummvm.
-	// bin is still used to detect games in archives. Per-game Args and SavePath are scummvm
-	// options, so the core ignores them and keeps its own saves.
+	// RetroArch and Core, when set, play with that RetroArch core. For ScummVM, bin is still
+	// used to detect games in archives; per-game Args and SavePath are scummvm options, so
+	// the core ignores them and keeps its own saves.
 	RetroArch, Core string
+	// Program is the standalone emulator for DOS (dosbox) and ROM systems; ScummVM's is bin.
+	Program string
 }
 
-// Command prepares g (mounting or extracting archives) and returns the scummvm
-// command plus a cleanup func the caller must run after the command exits.
+// Standalone is the config.toml `emulators` value that plays a system with its own program.
+const Standalone = "standalone"
+
+// Opts finds the programs a game of system sys needs, as config.toml's `emulators` and
+// `programs` set them. An empty (auto) choice is the standalone program for ScummVM and
+// DOS, and for ROM systems the best RetroArch core installed, else the standalone program.
+func Opts(c *config.Config, sys string) (o LaunchOpts, err error) {
+	s := SystemOf(sys)
+	choice := c.Emulators[sys]
+	if choice == "" {
+		switch {
+		case sys == ScummVM || sys == DOS:
+			choice = Standalone
+		case len(scummvm.InstalledCores(s.Cores)) == 0 && c.Programs[sys] != "":
+			choice = Standalone
+		}
+	}
+	if choice == Standalone {
+		switch sys {
+		case ScummVM: // the caller finds scummvm, which scanning needs too
+		case DOS:
+			o.Program, err = scummvm.FindDOSBox(c.Programs[DOS])
+		default:
+			if o.Program = c.Programs[sys]; o.Program == "" {
+				err = fmt.Errorf("no standalone emulator for %s: set its program in settings, or pick a RetroArch core", s.Label)
+			}
+		}
+		return o, err
+	}
+	switch {
+	case choice == "":
+		cs := scummvm.InstalledCores(s.Cores)
+		if len(cs) == 0 {
+			return o, fmt.Errorf("no RetroArch core for %s installed: install one of %s in RetroArch", s.Label, strings.Join(s.Cores, ", "))
+		}
+		o.Core = cs[0]
+	case strings.ContainsAny(choice, `/\`): // a path
+		o.Core = choice
+	default:
+		if cs := scummvm.InstalledCores([]string{choice}); len(cs) > 0 {
+			o.Core = cs[0]
+		} else {
+			return o, fmt.Errorf("RetroArch core %q is not installed (settings: Emulators)", choice)
+		}
+	}
+	o.RetroArch, err = scummvm.FindRetroArch(c.RetroArch)
+	return o, err
+}
+
+// Command prepares g (mounting or extracting archives) and returns the command that plays
+// it, plus a cleanup func the caller must run after the command exits.
 func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(), error) {
 	noop := func() {}
+	switch sys := g.Sys(); {
+	case sys == DOS && g.Source == FromROM: // .zip / .dosz: DOSBox Pure only
+		if o.Core == "" {
+			return nil, nil, fmt.Errorf("%s is zipped: play it with the DOSBox Pure core (settings: Emulators)", filepath.Base(g.Path))
+		}
+		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, o.Extra...), noop, nil
+	case sys == DOS:
+		start, err := dosStart(g.Path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if o.Core != "" {
+			return scummvm.RetroArchCommand(o.RetroArch, o.Core, filepath.Join(g.Path, start), o.Extra...), noop, nil
+		}
+		cmd, err := dosboxCommand(o.Program, g.Path, start, slices.Contains(o.Extra, "--fullscreen"))
+		return cmd, noop, err
+	case sys != ScummVM && o.Core != "":
+		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, o.Extra...), noop, nil
+	case sys != ScummVM:
+		// No o.Extra: standalone emulators each spell "fullscreen" their own way.
+		return exec.Command(o.Program, g.Path), noop, nil
+	}
 	args := append(append([]string(nil), o.Extra...), g.Args...)
 	if g.Source == FromTarget {
 		if o.Core != "" {
@@ -104,19 +180,82 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 	return cmd, cleanup, nil
 }
 
-// anyFile is the first file in dir: content for the ScummVM core, which detects the game
-// from the file's folder.
+// anyFile is content for the ScummVM core: the folder's .scummvm file, which names the
+// game, else its first file (the core then detects the game from the file's folder).
 func anyFile(dir string) (string, error) {
 	es, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
+	first := ""
 	for _, e := range es {
-		if e.Type().IsRegular() {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if hasExt(e.Name(), scummvmFiles) {
 			return filepath.Join(dir, e.Name()), nil
 		}
+		if first == "" {
+			first = filepath.Join(dir, e.Name())
+		}
 	}
-	return "", fmt.Errorf("no files in %s for the ScummVM core to load", dir)
+	if first == "" {
+		return "", fmt.Errorf("no files in %s for the ScummVM core to load", dir)
+	}
+	return first, nil
+}
+
+// dosStart picks the file in dir that starts its DOS game, as ES-DE lays them out: its
+// dosbox.conf (or dosbox-x.conf, or only .conf), whose [autoexec] runs the game; else the
+// .bat named like the folder ("Tyrian.bat/Tyrian.bat", "Dune 2/Dune 2.bat"); else its only .bat.
+func dosStart(dir string) (string, error) {
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var confs, bats []string
+	for _, e := range es {
+		switch n := e.Name(); {
+		case !e.Type().IsRegular():
+		case strings.EqualFold(n, "dosbox.conf"), strings.EqualFold(n, "dosbox-x.conf"):
+			return n, nil
+		case hasExt(n, []string{".conf"}):
+			confs = append(confs, n)
+		case hasExt(n, []string{".bat"}):
+			bats = append(bats, n)
+		}
+	}
+	game := strings.TrimSuffix(filepath.Base(dir), filepath.Ext(dir))
+	for _, b := range bats {
+		if strings.EqualFold(trimExt(b), game) {
+			return b, nil
+		}
+	}
+	switch {
+	case len(confs) == 1:
+		return confs[0], nil
+	case len(confs) == 0 && len(bats) == 1:
+		return bats[0], nil
+	}
+	return "", fmt.Errorf("can't tell how to start %s: add %s.bat naming the game's program, or a dosbox.conf whose [autoexec] runs it", filepath.Base(dir), game)
+}
+
+// dosboxCommand runs start (from dosStart) in the DOS game folder dir with DOSBox. The
+// folder is the working dir, so a conf can mount "." as C:.
+func dosboxCommand(bin, dir, start string, fullscreen bool) (*exec.Cmd, error) {
+	if bin == "" {
+		return nil, errors.New("DOSBox not found: install it or set its path")
+	}
+	args := []string{start, "-exit"}
+	if hasExt(start, []string{".conf"}) {
+		args = []string{"-conf", start}
+	}
+	if fullscreen {
+		args = append(args, "-fullscreen")
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	return cmd, nil
 }
 
 // Run launches g and waits for scummvm to exit.

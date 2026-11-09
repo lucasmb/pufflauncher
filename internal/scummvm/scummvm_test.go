@@ -18,10 +18,26 @@ scumm:comi                     The Curse of Monkey Island (Windows/Spanish)     
 `
 
 func TestDetectBest(t *testing.T) {
-	got := Best(parseDetect(detectOut))
+	got := Best(parseDetect(detectOut, "/data/Games"))
 	want := []Match{
 		{"hollywood:hollywood", "Hollywood Monsters (1st edition/Windows/Spanish)", "/data/Games/HMonsters-full-iso/MONSTERS/Monsters"},
 		{"scumm:comi", "The Curse of Monkey Island (Windows/Spanish)", "/data/My Games/comi"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestDetectWideDescription(t *testing.T) {
+	// Captured from a real run: the description fills its column, one space before the path.
+	out := "GameID                         Description                                                Full Path\n" +
+		"------------------------------ ---------------------------------------------------------- ---------------------------------------------------------\n" +
+		"sword1:sword1                  Broken Sword: The Shadow of the Templars (Windows/Spanish) /mnt/pilab/romset/scummvm/Broken Sword 1\n" +
+		"bbvs:bbvs                      Beavis and Butt-Head in Virtual Stupidity (Windows/English) /mnt/pilab/romset/scummvm/Beavis/VNM\n"
+	got := parseDetect(out, "/mnt/pilab/romset/scummvm")
+	want := []Match{
+		{"sword1:sword1", "Broken Sword: The Shadow of the Templars (Windows/Spanish)", "/mnt/pilab/romset/scummvm/Broken Sword 1"},
+		{"bbvs:bbvs", "Beavis and Butt-Head in Virtual Stupidity (Windows/English)", "/mnt/pilab/romset/scummvm/Beavis/VNM"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)

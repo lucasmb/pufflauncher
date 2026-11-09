@@ -2,9 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"image"
 	"log/slog"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -213,7 +216,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			}
 			y += a.px(6)
 		case "details":
-			rows := [][2]string{{"Genre", in.Genre}, {"Players", in.Players}, {"Developer", in.Developer}, {"Publisher", in.Publisher}}
+			rows := [][2]string{{"Genre", in.Genre}, {"Players", in.Players}, {"Developer", in.Developer}, {"Publisher", in.Publisher}, {"Path", gamePath(g)}}
 			lw, any := 0.0, false
 			for _, r := range rows {
 				if tw, _ := measure(r[0], f); r[1] != "" {
@@ -228,7 +231,11 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				if r[1] == "" {
 					continue
 				}
-				for i, l := range wrap(r[1], f, w-lw-a.px(14), 2) {
+				lines := wrap(r[1], f, w-lw-a.px(14), 2)
+				if r[0] == "Path" { // one line, cut on the left: the game's own folder is the end
+					lines = []string{fitLeft(r[1], f, w-lw-a.px(14))}
+				}
+				for i, l := range lines {
 					if fits(textH) {
 						if i == 0 {
 							a.drawText(dst, r[0], f, x, y, th.Dim)
@@ -319,4 +326,26 @@ func (a *app) applyIcon() error {
 	}
 	ebiten.SetWindowIcon([]image.Image{img})
 	return nil
+}
+
+// gamePath is where g is on disk, with the home folder as ~, or its ScummVM target.
+func gamePath(g library.Game) string {
+	if g.Source == library.FromTarget {
+		return "ScummVM target " + g.Path
+	}
+	if h, err := os.UserHomeDir(); err == nil && h != "" && strings.HasPrefix(g.Path, h+string(filepath.Separator)) {
+		return "~" + g.Path[len(h):]
+	}
+	return g.Path
+}
+
+// fitLeft drops runes from the start of s, behind a "…", until it fits in w.
+func fitLeft(s string, f text.Face, w float64) string {
+	r := []rune(s)
+	for l := s; ; l = "…" + string(r) {
+		if tw, _ := text.Measure(l, f, 0); tw <= w || len(r) <= 1 {
+			return l
+		}
+		r = r[1:]
+	}
 }

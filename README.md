@@ -3,10 +3,35 @@
 [![CI](https://github.com/lucasmb/pufflauncher/actions/workflows/ci.yml/badge.svg)](https://github.com/lucasmb/pufflauncher/actions/workflows/ci.yml)
 [![Release](https://github.com/lucasmb/pufflauncher/actions/workflows/release.yml/badge.svg)](https://github.com/lucasmb/pufflauncher/releases/latest)
 
-A fast, themeable frontend for ScummVM, written in Go with Ebitengine. It runs on Linux, macOS and Windows.
+A fast, themeable frontend for ScummVM, DOS and console games, written in Go with Ebitengine. It runs on Linux, macOS and Windows.
 
-- Runs three kinds of games: ScummVM's own configured targets, plain game folders, and compressed images
-  (`.sqsh` / `.squashfs` / `.zip`).
+- Runs ScummVM games (ScummVM's configured targets, game folders and `.sqsh` / `.squashfs` images), DOS games,
+  and console ROMs (NES, SNES, N64, Game Boy, GBA, DS, GameCube, Wii, Master System, Mega Drive/Genesis, 32X,
+  Sega CD, Saturn, Dreamcast, PlayStation, PC Engine, Atari 2600). A systems page comes first, listing only the
+  systems that have a folder, then that system's library.
+- Game folders use the same layout as an [ES-DE](https://es-de.org) ROMs folder, so an existing one works as is:
+  one subfolder per system, named as in ES-DE, with the same file extensions.
+
+  ```
+  ~/ROMs/
+    scummvm/   a folder per game (or a .sqsh image) with a .scummvm file right in it, named and holding
+               the game id: scummvm/sky.scummvm/sky.scummvm says "sky" (an empty one is named by its id).
+               A .scummvm file in a subfolder of a game folder is not looked for
+    dos/       a folder per game with a .bat named like the game that runs it (dos/Tyrian.bat/Tyrian.bat
+               says "TYRIAN.EXE"), or a dosbox.conf whose [autoexec] does. An .exe alone is not enough.
+               .zip / .dosz games play with the DOSBox Pure core. A folder of game folders is a group
+    snes/ psx/ nes/ …  ROMs and disc images. A .cue or .m3u hides the discs it lists, and a folder named
+               like a ROM ("Game.m3u/") is one game, as in ES-DE
+  ```
+
+  In a console folder, each subfolder (`snes/Translations`, `snes/Homebrew`) is a group: its games are not in
+  the main library but behind their own entry on that system's page.
+
+  A game a scan can't find (drive unplugged, ScummVM not found) is hidden, not forgotten: its favorite, play
+  times and save folder come back when it is found again. After 90 days unseen it is dropped.
+
+  Zipped ScummVM games are no longer scanned: unpacking them made every launch slow. Convert them once with
+  `pufflauncher pack game.zip`.
 - Two modes in one window: a desktop window, and fullscreen couch mode with a gamepad.
 - Themes are data folders (`theme.toml` + images). Four are built in: **Retro Shelf** (wooden shelves of box
   spines), **Showcase** (front covers with a CRT scanline look), **Carousel** (an endless ring of solid 3D
@@ -46,20 +71,27 @@ bin/pufflauncher add ~/Games         # add a game folder, then scan it
 bin/pufflauncher scan                # rescan all game folders
 bin/pufflauncher list                # print the library
 bin/pufflauncher run <id>            # launch from the terminal (-extract: skip squashfuse)
-bin/pufflauncher scrape [provider]   # download missing box art, manuals, videos and game info
+bin/pufflauncher scrape [-system snes] [provider]  # download only missing media (one system with -system)
 bin/pufflauncher pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|game.zip>...
 bin/pufflauncher version             # print the version
 make help                            # test, race, vet, fmt-check, check, cross, pack, scrape, clean, bump
 ```
 
-**Keys:** arrows / D-pad move, Enter / A launches, type to search, Tab / Start opens settings, F11 toggles
-fullscreen. F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
+**Keys:** arrows / D-pad move, Enter / A launches, type to search, Esc clears the search and then goes back to
+the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 changes the order (by name,
+favorites first, recently played; every start is by name), and F7 / R1 marks the selected game as a
+favorite (♥). F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
 viewer. The pane on the right shows the selected game's cover, spine, info, and which media it has.
 
 **Mouse:** the wheel moves the selection (a row at a time; in the carousel, a box). Click selects, and a
 double-click plays. Drag the carousel to spin it. Right-click opens settings. In settings, hover and the
 wheel move between rows, a click changes a setting (on `‹ value ›`, the side you click picks the direction),
-✕ removes a folder, and right-click or a click outside the panel saves and closes.
+✕ removes a folder, right-click goes back a page, and a click outside the panel saves and closes.
+
+**Settings** (Tab / Start / right-click) open on a short list of sections: Appearance, Folders, Emulators,
+Scraping, and Media and scanning. Enter opens one, Esc goes back to the list, Tab saves and closes from
+anywhere. *Media and scanning* downloads media for every system or just one ("Download for ‹ … ›"). Scraping
+only ever fetches what is still missing; `pufflauncher scrape -system snes` does the same from a terminal.
 
 **Scraping:** in settings, order the providers (←→ on a provider moves it), pick "Scrape with" (all in order,
 or one), and turn on what to download: spines, manuals (PDF), video previews, and each of ScreenScraper's
@@ -149,11 +181,23 @@ the path instead (Tab completes it).
 
 - **ScummVM.** Found through the config's `scummvm` setting, then `PATH`, then the standard macOS and Windows
   install paths.
-- **RetroArch, optional.** Set *Run games with* to RetroArch in settings (`runner = "retroarch"`) to play with
-  RetroArch's ScummVM core (`scummvm_libretro`). `retroarch` and `retroarch_core` are auto-detected or set by
-  path. ScummVM is still needed to scan folders and look inside archives. Under the core:
+- **An emulator per system.** In settings → Emulators, each system you have gets *Run all games with*:
+  - **auto**: standalone ScummVM and DOSBox, and for consoles the first RetroArch core installed in the order
+    ES-DE prefers (snes9x for SNES, mednafen_psx_hw for PlayStation…)
+  - **standalone program**: its path below, run as `<program> <game file>`
+  - **any installed RetroArch core** for that system
+
+  In `config.toml` this is `[emulators]` (`snes = "bsnes"`, `psx = "standalone"`) and `[programs]`
+  (`psx = "/usr/bin/duckstation-qt"`). Older `runner`, `retroarch_core`, `snes_core` and `dosbox` settings
+  are moved there on the next start. DOSBox (Staging, DOSBox-X or plain) is found on `PATH`.
+- **ScummVM under its RetroArch core:** ScummVM is still needed to scan folders and look inside archives.
   - your `scummvm.ini` targets launch only if they also exist in the core's own `scummvm.ini`
   - per-game args and save folders don't apply; the core keeps its own saves
+- **Controllers:** pads are read through evdev on Linux (your user needs read access to `/dev/input/event*`;
+  desktop distros grant it for joysticks), XInput/DirectInput on Windows, and IOKit on macOS. The D-pad and the
+  left stick move, A plays, B goes back, Start opens settings. A pad with no known mapping says so when you
+  press a button: add its line from [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB) to
+  `gamecontrollerdb.txt` in the config dir, or set `SDL_GAMECONTROLLERCONFIG`.
 - **Linux, optional:**
   - `squashfuse` + `fusermount3` mount `.sqsh` images instantly. Without them, images are extracted to the
     cache on first launch.

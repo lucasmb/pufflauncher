@@ -201,7 +201,8 @@ What the selected box does.
 flip = true          # F4, X (gamepad) or middle-click turns it over to show its back
 zoom = 1.06          # its size next to the others, 1..2
 launch = "open"      # when its game starts: open (the case swings open and the disc slides into a slot),
-                     # zoom (the box flies to the middle) or none
+                     # zoom (the box flies to the middle), pixel (it flies there breaking up into big
+                     # pixels like an 8-bit sprite, at 12 frames a second, with a block loading bar) or none
 launch_time = 1.6    # seconds, 0..5; the game starts once it is done
 media = "auto"       # what "open" slides into the drive: auto, cd, floppy or cartridge
 ```

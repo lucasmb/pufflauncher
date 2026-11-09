@@ -3,6 +3,7 @@
 package pack
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -49,7 +50,7 @@ func Pack(src, dst string, o Options) error {
 	if err != nil {
 		return errors.New("mksquashfs not found: install squashfs-tools (Linux: your package manager, macOS: brew install squashfs)")
 	}
-	args, ok := Compressors[cmpOr(o.Comp, "zstd")]
+	args, ok := Compressors[cmp.Or(o.Comp, "zstd")]
 	if !ok {
 		return fmt.Errorf("unknown compressor %q (use zstd, xz or gzip)", o.Comp)
 	}
@@ -119,11 +120,4 @@ func Size(p string) int64 {
 func isDir(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
-}
-
-func cmpOr(s, def string) string {
-	if s == "" {
-		return def
-	}
-	return s
 }

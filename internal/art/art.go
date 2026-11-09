@@ -25,13 +25,13 @@ var exts = []string{".png", ".jpg", ".jpeg", ".webp"}
 
 // Find returns the cover and spine image paths for g; either may be "".
 func Find(g library.Game, artDirs []string) (cover, spine string) {
-	keys := []string{g.ID, g.Name, library.ArtKey(g.Name)} // art key: shared by versions of a game
+	keys := []string{g.ID, g.Name, library.ArtKey(g)} // art key: shared by versions of a game
 	own := ""
 	if g.Source != library.FromTarget {
 		base := filepath.Base(g.Path)
 		keys = append(keys, strings.TrimSuffix(base, filepath.Ext(base)))
 		own = g.Path
-		if g.Source == library.FromArchive {
+		if g.Source == library.FromArchive || g.Source == library.FromROM {
 			own = filepath.Dir(g.Path)
 		}
 	}

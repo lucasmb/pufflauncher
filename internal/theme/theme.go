@@ -83,8 +83,9 @@ type Box struct {
 // art); the others draw that medium for every game.
 var BoxMedia = []string{"auto", "cd", "floppy", "cartridge"}
 
-// Launches: open the case and slide the disc into a slot, fly the box to the middle, or nothing.
-var Launches = []string{"open", "zoom", "none"}
+// Launches: open the case and slide the disc into a slot, fly the box to the middle, fly it
+// there breaking up into big pixels like an 8-bit sprite, or nothing.
+var Launches = []string{"open", "zoom", "pixel", "none"}
 
 // CountPositions: in the search bar, at the right of the status line, or under the selected
 // game's name (shelf and carousel layouts; grid falls back to search).
