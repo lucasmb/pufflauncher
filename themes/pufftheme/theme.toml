@@ -1,0 +1,157 @@
+# Pufftheme: a quiet, warm "gallery" look. Controllers hang in a row on the systems page
+# under a soft light, with the maker, year, game count and a short history underneath.
+# Games turn on a carousel of boxes with their info on the right.
+# Palette after Atelier for ES-DE's "Noir" scheme (github.com/gerrykeys/atelier-es-de, MIT).
+#
+# Folder layout (every path below is relative to this folder):
+#   fonts/                 Google Sans Flex (SIL OFL 1.1, see fonts/OFL.txt)
+#   backgrounds/           the window background
+#   images/controllers/    one PNG per system folder name (snes.png, psx.png…), from ScreenScraper
+#   bezels/                16:9 bezel per system, from ScreenScraper (not drawn by pufflauncher yet)
+name = "Pufftheme"
+layout = "carousel"
+font = "fonts/GoogleSansFlex.ttf"
+font_size = 17
+small_size = 13
+caption_size = 24
+padding = 28
+
+[colors]
+background = "#100f0e"
+panel = "#181716e6"
+tile = "#181716"
+tile_selected = "#2e2b28"
+text = "#efe9df"
+text_dim = "#8e877c"
+accent = "#c9ab79"
+wall_top = "#181716"
+wall_bottom = "#100f0e"
+count = "#7f786e"
+
+[background]
+image = "backgrounds/ambient.jpg"
+fit = "cover"
+
+[effects]
+vignette = 0.35
+
+# ---- systems page ----------------------------------------------------------
+[systems]
+layout = "strip"
+show = ["image", "label", "maker", "year", "count", "description"]
+image = "images/controllers/{system}.png"
+item_width = 520
+item_height = 440
+gap = 10
+cards = false
+
+# ---- library ---------------------------------------------------------------
+[shelf]
+box_width = 170
+box_height = 240
+
+[carousel]
+spacing = 20
+radius = 640
+reflection = 0.18
+art = "box3d"
+boxes = "solid"
+
+[box]
+zoom = 1.08
+launch = "zoom"
+launch_time = 0.9
+
+[count]
+format = "{shown} of {total}"
+position = "caption"
+
+# ---- item (the info pane; F1 / R2 opens it full screen) ---------------------
+[pane]
+position = "right"
+size = 420
+sections = ["art", "title", "details", "description"]
+title_size = 26
+text_size = 15
+
+# ---- window shapes ---------------------------------------------------------
+[aspect."4:3".systems]
+item_width = 400
+item_height = 360
+
+[aspect."4:3".pane]
+position = "bottom"
+size = 200
+sections = ["title", "details", "description"]
+
+[aspect."16:10".pane]
+size = 380
+
+[aspect."1:1".systems]
+layout = "grid"
+item_width = 220
+item_height = 220
+gap = 20
+cards = true
+show = ["image", "label", "count"]
+
+[aspect."1:1".pane]
+position = "none"
+
+# ---- system histories (shown under the strip) ------------------------------
+[systems.info.scummvm]
+description = "The classic point-and-click adventures of LucasArts, Sierra and friends, played on today's machines."
+
+[systems.info.dos]
+description = "The PC before Windows took over: adventures, shareware and sound cards configured by hand."
+
+[systems.info.nes]
+description = "Nintendo's 8-bit console brought home gaming back after the 1983 crash, with Mario, Zelda and Metroid."
+
+[systems.info.mastersystem]
+description = "Sega's 8-bit answer to the NES. Second in America and Japan, but a long-lived hit in Europe and Brazil."
+
+[systems.info.pcengine]
+description = "NEC and Hudson's tiny console with a 16-bit graphics chip, and the first to add a CD-ROM drive."
+
+[systems.info.gb]
+description = "A green screen, four AA batteries and Tetris in the box: the handheld that took games everywhere."
+
+[systems.info.megadrive]
+description = "Sega's 16-bit console, fast and loud: Sonic, Streets of Rage and a library of arcade conversions."
+
+[systems.info.genesis]
+description = "The Mega Drive's American name, and the machine behind 'Genesis does what Nintendon't'."
+
+[systems.info.snes]
+description = "Nintendo's 16-bit console, with Mode 7 scaling, rich sound and many of the era's best RPGs."
+
+[systems.info.gamegear]
+description = "Sega's colour, backlit handheld: a Master System in your hands, if you brought six batteries."
+
+[systems.info.segacd]
+description = "A CD-ROM add-on for the Mega Drive / Genesis: full-motion video, CD audio and bigger worlds."
+
+[systems.info.sega32x]
+description = "A mushroom-shaped add-on that gave the Genesis 32-bit power, months before the Saturn arrived."
+
+[systems.info.saturn]
+description = "Sega's twin-CPU 32-bit console, a 2D powerhouse loved for its arcade ports and shooters."
+
+[systems.info.psx]
+description = "Sony's first console made CDs and 3D the norm, and took games beyond a young audience."
+
+[systems.info.n64]
+description = "Nintendo's 64-bit cartridge console, with an analog stick and four controller ports built in."
+
+[systems.info.gbc]
+description = "The Game Boy in colour, and still able to play the whole original library."
+
+[systems.info.dreamcast]
+description = "Sega's last console: online play out of the box, a memory card with a screen, and cult classics."
+
+[systems.info.gba]
+description = "A 32-bit handheld with a wide screen, often called a Super Nintendo in your pocket."
+
+[systems.info.gc]
+description = "Nintendo's compact disc-based cube, with a handle and a much-loved controller."

@@ -48,6 +48,7 @@ type menu struct {
 	page        int                 // open settings page, 1-based; 0 = the list of pages
 	scrapeSys   string              // system "Download missing media" is for; "" = all
 	cores       map[string][]string // installed RetroArch cores per system, see coresOf
+	capture     string              // action waiting for its new key or button; "" = none
 }
 
 // page is one settings page: the top list shows their titles.
@@ -119,6 +120,10 @@ func (a *app) menuPages() []page {
 		{label: "Play games fullscreen (couch mode)", value: onOff[c.PlayFullscreen], ok: func() {
 			c.PlayFullscreen = !c.PlayFullscreen
 		}},
+		{label: "Sounds (menu blips, video sound)", value: onOff[!c.Mute], ok: func() {
+			c.Mute = !c.Mute
+			a.stopPreview() // restarts with or without its sound
+		}},
 		{label: "Window icon (PNG/JPG)", value: cmp.Or(c.Icon, "default"), edit: &c.Icon,
 			hint: "Enter: type an image path (empty = default icon)", commit: func(s string) error {
 				old := c.Icon
@@ -130,7 +135,7 @@ func (a *app) menuPages() []page {
 				return nil
 			}},
 	}
-	pages := []page{{"Appearance", rows}}
+	pages := []page{{"Appearance", rows}, {"Controls", a.controlRows()}}
 
 	rows = a.dirRows("Game folders (each holds scummvm/, dos/, snes/, psx/… as in ES-DE)", &c.GameDirs, true)
 	rows = append(rows, a.dirRows("Art folders (covers, spines)", &c.AssetDirs, false)...)
@@ -355,6 +360,10 @@ func (a *app) updateMenu() {
 		a.updateEdit()
 		return
 	}
+	if m.capture != "" {
+		a.updateCapture()
+		return
+	}
 	rows := a.menuRows()
 	in := readNav()
 	moveSel := func(d int) {
@@ -396,6 +405,66 @@ func (a *app) updateMenu() {
 		r.step(1)
 	default:
 		a.menuMouse(rows, moveSel)
+	}
+}
+
+// controlRows are the Controls page: an action per row, Enter to rebind it.
+func (a *app) controlRows() []row {
+	m, c := &a.menu, a.cfg
+	rows := []row{{label: "Keyboard and gamepad", header: true}}
+	for _, act := range actions {
+		v := strings.Join(binds[act.name].names(), "  ·  ")
+		if m.capture == act.name {
+			v = "press a key or gamepad button…"
+		}
+		rows = append(rows, row{label: act.label, value: v,
+			hint: "Enter: press its new key or button (replaces its keys, or its buttons)   Delete: back to default",
+			ok:   func() { m.capture, m.err = act.name, "" },
+			del: func() {
+				delete(c.Controls, act.name)
+				_ = applyControls(c.Controls) // c.Controls only holds names it wrote itself
+			}})
+	}
+	rows = append(rows, row{label: "", header: true}, row{label: "Reset all to defaults", ok: func() {
+		c.Controls = nil
+		binds = defaultBinds()
+	}})
+	return rows
+}
+
+// updateCapture waits for the key or button the action in m.capture gets. A click cancels;
+// pressing its current key keeps it.
+func (a *app) updateCapture() {
+	m := &a.menu
+	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) || inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+		m.capture = ""
+		return
+	}
+	var changed []string
+	var err error
+	if ks := inpututil.AppendJustPressedKeys(nil); len(ks) > 0 {
+		changed, err = rebind(m.capture, ks[0], 0, false)
+	} else {
+		for _, id := range ebiten.AppendGamepadIDs(nil) {
+			if bs := inpututil.AppendJustPressedStandardGamepadButtons(id, nil); len(bs) > 0 {
+				changed, err = rebind(m.capture, 0, bs[0], true)
+				break
+			}
+		}
+		if changed == nil && err == nil {
+			return // nothing pressed yet
+		}
+	}
+	m.capture = ""
+	if err != nil {
+		m.err = err.Error()
+		return
+	}
+	if a.cfg.Controls == nil {
+		a.cfg.Controls = map[string][]string{}
+	}
+	for _, n := range changed {
+		a.cfg.Controls[n] = binds[n].names()
 	}
 }
 

@@ -31,7 +31,7 @@ func TestCompleteDir(t *testing.T) {
 func TestMenuFolders(t *testing.T) {
 	cfg, _, _ := config.Load(t.TempDir())
 	a := &app{cfg: cfg}
-	a.menu.page = 2 // Folders
+	a.menu.page = 3 // Folders
 	find := func(label string) row {
 		for _, r := range a.menuRows() {
 			if r.label == label {
@@ -147,7 +147,7 @@ func TestMenuPages(t *testing.T) {
 			titles = append(titles, r.label)
 		}
 	}
-	if !slices.Contains(titles, "Emulators") || len(titles) != 5 {
+	if !slices.Contains(titles, "Controls") || len(titles) != 6 {
 		t.Fatalf("pages %v", titles)
 	}
 	open := func(title string) {

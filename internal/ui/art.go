@@ -366,6 +366,20 @@ func gameColor(name string, v float64) theme.Color {
 func (a *app) makeCover(g library.Game) *ebiten.Image {
 	w, h := a.px(a.box().BoxW), a.px(a.box().BoxH)
 	img := ebiten.NewImage(int(w), int(h))
+	if isFolder(g) { // a folder icon with the folder's name on it
+		fw := w * 0.9
+		fh := fw * 0.78
+		fy := (h - fh) / 2
+		drawFolder(img, (w-fw)/2, fy, fw, fh, a.th.Accent)
+		lineH := a.px(a.th.FontSize * 1.25)
+		lines := wrap(g.Name, a.font, fw-a.px(20), 3)
+		ty := fy + fh*0.14 + (fh*0.86-float64(len(lines))*lineH)/2
+		for i, l := range lines {
+			lw, _ := measure(l, a.font)
+			a.drawText(img, l, a.font, (w-lw)/2, ty+float64(i)*lineH, a.th.Bg)
+		}
+		return img
+	}
 	img.Fill(gameColor(g.Name, 0.42))
 	band := a.px(26)
 	vector.FillRect(img, 0, 0, float32(w), float32(band), gameColor(g.Name, 0.22), false)

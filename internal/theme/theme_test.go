@@ -5,12 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestBuiltinsLoad(t *testing.T) {
 	for _, n := range List(nil) {
-		th, err := Load(n, nil)
+		th, err := Load(n, nil, "")
 		if err != nil {
 			t.Fatalf("%s: %v", n, err)
 		}
@@ -24,7 +25,7 @@ func TestUserTheme(t *testing.T) {
 	d := t.TempDir()
 	os.MkdirAll(filepath.Join(d, "mine"), 0o755)
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("layout = \"fronts\"\n[colors]\naccent = \"#ff0000\"\n[shelf]\nbackground = \"wall.png\"\n"), 0o644)
-	th, err := Load("mine", []string{d})
+	th, err := Load("mine", []string{d}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,26 +39,26 @@ func TestUserTheme(t *testing.T) {
 		t.Fatalf("background: %+v", th.Back)
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[background]\nimage = \"bg.jpg\"\nfit = \"tile\"\ndim = 0.4\ngame_art = [\"fanart\"]\n"), 0o644)
-	if th, err := Load("mine", []string{d}); err != nil || th.Back.Image != "bg.jpg" || th.Back.Fit != "tile" || th.Back.GameArt[0] != "fanart" {
+	if th, err := Load("mine", []string{d}, ""); err != nil || th.Back.Image != "bg.jpg" || th.Back.Fit != "tile" || th.Back.GameArt[0] != "fanart" {
 		t.Fatalf("background: %+v %v", th.Back, err)
 	}
 	for _, bad := range []string{"[background]\nfit = \"zoom\"\n", "[background]\ndim = 2\n"} {
 		os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte(bad), 0o644)
-		if _, err := Load("mine", []string{d}); err == nil {
+		if _, err := Load("mine", []string{d}, ""); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[pane]\nposition = \"bottom\"\nsections = [\"media\", \"art\"]\n"), 0o644)
-	if th, err := Load("mine", []string{d}); err != nil || th.Pane.Position != PaneBottom || th.Pane.Size != 340 ||
+	if th, err := Load("mine", []string{d}, ""); err != nil || th.Pane.Position != PaneBottom || th.Pane.Size != 340 ||
 		!slices.Equal(th.Pane.Sections, []string{"media", "art"}) || len(PaneSections) != 5 {
 		t.Fatalf("pane: %+v %v", th.Pane, err)
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[pane]\nsections = [\"clock\"]\n"), 0o644)
-	if _, err := Load("mine", []string{d}); err == nil {
+	if _, err := Load("mine", []string{d}, ""); err == nil {
 		t.Fatal("bad pane section accepted")
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("layout = \"spiral\""), 0o644)
-	if _, err := Load("mine", []string{d}); err == nil {
+	if _, err := Load("mine", []string{d}, ""); err == nil {
 		t.Fatal("bad layout accepted")
 	}
 }
@@ -68,7 +69,7 @@ func TestBadBox(t *testing.T) {
 		n := fmt.Sprint("bad", i)
 		os.MkdirAll(filepath.Join(d, n), 0o755)
 		os.WriteFile(filepath.Join(d, n, "theme.toml"), []byte("[box]\n"+b+"\n"), 0o644)
-		if _, err := Load(n, []string{d}); err == nil {
+		if _, err := Load(n, []string{d}, ""); err == nil {
 			t.Fatalf("%s accepted", b)
 		}
 	}
@@ -78,7 +79,77 @@ func TestPixelLaunch(t *testing.T) {
 	d := t.TempDir()
 	os.MkdirAll(filepath.Join(d, "pix"), 0o755)
 	os.WriteFile(filepath.Join(d, "pix", "theme.toml"), []byte("[box]\nlaunch = \"pixel\"\n"), 0o644)
-	if th, err := Load("pix", []string{d}); err != nil || th.Box.Launch != "pixel" {
+	if th, err := Load("pix", []string{d}, ""); err != nil || th.Box.Launch != "pixel" {
 		t.Fatalf("pixel launch: %v", err)
+	}
+}
+
+func TestLibraryAndAspect(t *testing.T) {
+	d := t.TempDir()
+	write := func(name, body string) {
+		os.MkdirAll(filepath.Join(d, name), 0o755)
+		os.WriteFile(filepath.Join(d, name, "theme.toml"), []byte(body), 0o644)
+	}
+	write("lib", "layout = \"carousel\"\n[colors]\naccent = \"#00ff00\"\ntext = \"#0000ff\"\n[shelf]\nplank = \"plank.png\"\n")
+	os.WriteFile(filepath.Join(d, "lib", "plank.png"), nil, 0o644)
+	write("main", `library = "lib"
+[colors]
+accent = "#ff0000"
+[systems]
+layout = "grid"
+[systems.info.snes]
+description = "16 bits"
+[aspect."4:3"]
+[aspect."4:3".systems]
+layout = "list"
+item_width = 100
+`)
+	th, err := Load("main", []string{d}, "16:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.Layout != Carousel || th.Accent != (Color{0xff, 0, 0, 0xff}) || th.Text != (Color{0, 0, 0xff, 0xff}) {
+		t.Fatalf("cascade: layout %q accent %v text %v", th.Layout, th.Accent, th.Text)
+	}
+	if th.Systems.Layout != "grid" || th.Systems.Info["snes"].Description != "16 bits" || !th.Varies {
+		t.Fatalf("systems: %+v varies %v", th.Systems, th.Varies)
+	}
+	if got := th.Asset(th.Shelf.Plank); got != filepath.Join(d, "lib", "plank.png") {
+		t.Fatalf("library asset %q", got)
+	}
+	if th, err := Load("main", []string{d}, "4:3"); err != nil || th.Systems.Layout != "list" || th.Systems.ItemW != 100 || th.Systems.ItemH != 200 {
+		t.Fatalf("4:3 override: %+v %v", th.Systems, err)
+	}
+	for _, bad := range []string{"library = \"nope\"", "[aspect.\"21:9\"]", "[systems]\nlayout = \"spiral\"", "[systems]\nshow = [\"clock\"]"} {
+		write("bad", bad)
+		if _, err := Load("bad", []string{d}, ""); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+func TestNearest(t *testing.T) {
+	for _, c := range []struct {
+		w, h int
+		want string
+	}{{1920, 1080, "16:9"}, {1280, 800, "16:10"}, {1024, 768, "4:3"}, {800, 800, "1:1"}, {600, 1000, "1:1"}, {0, 0, "16:9"}} {
+		if got := Nearest(c.w, c.h); got != c.want {
+			t.Errorf("%dx%d: %s, want %s", c.w, c.h, got, c.want)
+		}
+	}
+}
+
+// The example user theme in themes/ loads at every window shape, and its files exist.
+func TestRepoThemes(t *testing.T) {
+	for _, asp := range Aspects {
+		th, err := Load("pufftheme", []string{"../../themes"}, asp)
+		if err != nil {
+			t.Fatalf("%s: %v", asp, err)
+		}
+		for _, p := range []string{th.Font, th.Back.Image, strings.ReplaceAll(th.Systems.Image, "{system}", "snes")} {
+			if _, err := os.Stat(th.Asset(p)); err != nil {
+				t.Fatalf("%s: %v", asp, err)
+			}
+		}
 	}
 }

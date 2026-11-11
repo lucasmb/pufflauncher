@@ -42,9 +42,18 @@ func (a *app) infoFor(g library.Game) *gameInfo {
 // statusTop is where the status line starts; panes and shelves end above it.
 func (a *app) statusTop() float64 { return float64(a.h) - a.px(a.th.SmallSize*2.2) }
 
-// paneRect is where the theme's info pane goes; ok is false when the theme has none
-// or the window is too small for it next to the shelf.
+// paneRect is where the info pane is drawn: the whole view in the item view, else sidePane.
 func (a *app) paneRect() (x, y, w, h float64, ok bool) {
+	if a.detail {
+		pad := a.px(a.th.Pad)
+		return pad, a.gridTop(), float64(a.w) - 2*pad, a.statusTop() - a.gridTop(), true
+	}
+	return a.sidePane()
+}
+
+// sidePane is where the theme puts the info pane beside the games, which lay out around it;
+// ok is false when the theme has none or the window is too small for it next to the shelf.
+func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 	p, pad := a.th.Pane, a.px(a.th.Pad)
 	size := a.px(p.Size)
 	switch p.Position {
@@ -66,9 +75,16 @@ func (a *app) paneRect() (x, y, w, h float64, ok bool) {
 	return 0, 0, 0, 0, false
 }
 
+// inPane reports whether window point x, y is on the info pane.
+func (a *app) inPane(x, y int) bool {
+	px, py, pw, ph, ok := a.paneRect()
+	fx, fy := float64(x), float64(y)
+	return ok && fx >= px && fx < px+pw && fy >= py && fy < py+ph
+}
+
 // content is the horizontal span left for the shelf or grid beside a side pane.
 func (a *app) content() (x0, x1 float64) {
-	x, _, w, _, ok := a.paneRect()
+	x, _, w, _, ok := a.sidePane()
 	switch {
 	case !ok || a.th.Pane.Position == theme.PaneBottom:
 		return 0, float64(a.w)
@@ -85,7 +101,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 		return
 	}
 	th := a.th
-	g := a.lib.Games[a.shown[a.sel]]
+	g := a.gameAt(a.shown[a.sel])
 	gi := a.infoFor(g)
 	in := gi.info
 	b := a.artFor(g)
@@ -174,6 +190,9 @@ func (a *app) drawPane(dst *ebiten.Image) {
 		if y >= bottom {
 			break
 		}
+		if isFolder(g) && sec != "art" && sec != "title" { // a folder has no details, media or story
+			continue
+		}
 		switch sec {
 		case "art":
 			if !wide {
@@ -189,9 +208,13 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				y += titleH
 			}
 			sub := []string{sourceLabel(g)}
-			for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
-				if s != "" {
-					sub = append(sub, s)
+			if isFolder(g) {
+				sub = append(sub, fmt.Sprintf("%d games", len(filter(a.lib.Games, "", a.system, g.Group, ""))))
+			} else {
+				for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
+					if s != "" {
+						sub = append(sub, s)
+					}
 				}
 			}
 			if fits(textH) {
@@ -282,7 +305,7 @@ func (a *app) openMedia(kind string) {
 	if len(a.shown) == 0 {
 		return
 	}
-	g := a.lib.Games[a.shown[a.sel]]
+	g := a.gameAt(a.shown[a.sel])
 	gi := a.infoFor(g)
 	p := map[string]string{"manual": gi.manual, "video": gi.video}[kind]
 	if p == "" {

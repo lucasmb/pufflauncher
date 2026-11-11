@@ -24,13 +24,13 @@ type hitRect struct {
 func (a *app) shelf() bool { return a.th.Layout != theme.Grid }
 
 // captionScale enlarges the theme's caption_size for the selected game's name, so it stands out.
-const captionScale = 1.35
+const captionScale = 1.6
 
 // Geometry, all in device pixels.
 func (a *app) gridTop() float64 { return a.px(a.th.Pad*2 + a.th.FontSize*1.6) }
 func (a *app) gridBottom() float64 {
 	b := a.statusTop()
-	if _, y, _, _, ok := a.paneRect(); ok && a.th.Pane.Position == theme.PaneBottom {
+	if _, y, _, _, ok := a.sidePane(); ok && a.th.Pane.Position == theme.PaneBottom {
 		b = y - a.px(a.th.Pad)/2
 	}
 	if a.shelf() {
@@ -160,13 +160,13 @@ func (a *app) animate() {
 	}
 	id := ""
 	if len(a.shown) > 0 {
-		id = a.lib.Games[a.shown[a.sel]].ID
+		id = a.gameAt(a.shown[a.sel]).ID
 	}
 	if id != a.flipID { // a new box comes up front side first
 		a.flipID, a.flipOn, a.flipT, a.flipAt = id, false, 0, time.Now()
 	}
 	if id != "" && time.Since(a.flipAt) > 300*time.Millisecond { // settled on it: get its back and disc ready
-		a.loadExtras(a.lib.Games[a.shown[a.sel]])
+		a.loadExtras(a.gameAt(a.shown[a.sel]))
 	}
 	target := 0.0
 	if a.flipOn {
@@ -205,7 +205,11 @@ func (a *app) Draw(screen *ebiten.Image) {
 	th := a.th
 	a.font.Size, a.small.Size = a.px(th.FontSize), a.px(th.SmallSize)
 	a.countFace.Size = a.px(cmp.Or(th.Count.Size, th.SmallSize))
-	a.titleFace.Size, a.paneFace.Size, a.captionFace.Size = a.px(th.Pane.TitleSz), a.px(th.Pane.TextSz), a.px(th.Caption*captionScale)
+	k := 1.0
+	if a.detail {
+		k = 1.25 // the item view has room for bigger text
+	}
+	a.titleFace.Size, a.paneFace.Size, a.captionFace.Size = a.px(th.Pane.TitleSz*k), a.px(th.Pane.TextSz*k), a.px(th.Caption*captionScale)
 	a.fitShelf()
 	a.cols = a.computeCols()
 
@@ -226,6 +230,7 @@ func (a *app) Draw(screen *ebiten.Image) {
 	switch {
 	case !a.opened:
 		a.drawSystems(canvas)
+	case a.detail: // the pane, drawn below, fills the window
 	case a.carousel():
 		a.drawCarousel(canvas)
 	case a.shelf():
@@ -263,7 +268,7 @@ func (a *app) drawBackground(dst *ebiten.Image) {
 		dst.Fill(th.Bg)
 	}
 	if len(bg.GameArt) > 0 && len(a.shown) > 0 {
-		if img := a.artFor(a.lib.Games[a.shown[a.sel]]).bg; img != a.bgCur {
+		if img := a.artFor(a.gameAt(a.shown[a.sel])).bg; img != a.bgCur {
 			a.bgPrev, a.bgCur, a.bgFade = a.bgCur, img, 0 // cross-fade to the new game's art
 		}
 	}
@@ -319,12 +324,12 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 	vector.FillRect(dst, float32(pad), float32(pad), float32(float64(a.w)-2*pad), float32(a.px(th.FontSize*1.6)), th.Panel, false)
 	q, col := a.query, th.Text
 	if q == "" {
-		q, col = strings.TrimSuffix(label(a.system)+" › "+a.group, " › ")+" · sorted by "+sortNames[a.sort]+" · type to search…", th.Dim
+		q, col = strings.TrimSuffix(a.sysInfo(a.system).Label+" › "+a.group, " › ")+" · sorted by "+sortNames[a.sort]+" · type to search…", th.Dim
 	} else if (time.Now().UnixMilli()/500)%2 == 0 {
 		q += "|"
 	}
 	a.drawText(dst, q, a.font, pad+a.px(10), pad+a.px(th.FontSize*0.3), col)
-	count := strings.NewReplacer("{shown}", strconv.Itoa(len(a.shown)), "{total}", strconv.Itoa(a.libTotal())).Replace(th.Count.Format)
+	count := strings.NewReplacer("{shown}", strconv.Itoa(a.shownGames()), "{total}", strconv.Itoa(a.libTotal())).Replace(th.Count.Format)
 	cw, ch := measure(count, a.countFace)
 	countCol, where := cmp.Or(th.CountCol, th.Dim), th.Count.Position
 	if where == "caption" && !a.shelf() {
@@ -334,8 +339,8 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 		a.drawText(dst, count, a.countFace, float64(a.w)-pad-a.px(10)-cw, pad+(a.px(th.FontSize*1.6)-ch)/2, countCol)
 	}
 
-	if a.shelf() && len(a.shown) > 0 {
-		g := a.lib.Games[a.shown[a.sel]]
+	if a.shelf() && !a.detail && len(a.shown) > 0 {
+		g := a.gameAt(a.shown[a.sel])
 		capSz := th.Caption * captionScale
 		y := a.gridBottom() + a.px(capSz*0.3)
 		x0, x1 := a.content()
@@ -345,13 +350,14 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 			nx := x0 + (x1-x0-nw)/2
 			// a dark plate and an outline keep the name readable on any background image
 			px, py := a.px(capSz*0.7), a.px(capSz*0.18)
-			fillRound(dst, nx-px, y-py, nw+2*px, nh+2*py, (nh+2*py)/2, dim(black, 0xa8))
+			fillRound(dst, nx-px, y-py, nw+2*px, nh+2*py, (nh+2*py)/2, dim(black, 0xd0))
 			strokeRound(dst, nx-px, y-py, nw+2*px, nh+2*py, (nh+2*py)/2, a.px(1.5), dim(th.Accent, 0xb0))
 			o := a.px(1.5)
 			for _, d := range [][2]float64{{-o, 0}, {o, 0}, {0, -o}, {0, o}, {o, 2 * o}} {
 				a.drawText(dst, name[0], a.captionFace, nx+d[0], y+d[1], dim(black, 0xe0))
 			}
 			a.drawText(dst, name[0], a.captionFace, nx, y, th.Text)
+			a.drawText(dst, name[0], a.captionFace, nx+a.px(0.9), y, th.Text) // a second pass a hair right: bolder
 		}
 		lw, _ := measure(sourceLabel(g), a.small)
 		a.drawText(dst, sourceLabel(g), a.small, x0+(x1-x0-lw)/2, y+a.px(capSz*1.35), th.Accent)
@@ -360,14 +366,13 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 		}
 	}
 
-	st := a.status
 	flip := ""
 	if th.Box.Flip {
-		flip = "F4/X/middle-click: flip box   "
+		flip = hint("flip") + "/middle-click: flip box   "
 	}
-	if st == "" {
-		st = "Enter/double-click: play   Arrows/wheel: move   Esc: clear search / systems   " + flip + "F6/L1: sort   F7/R1: favorite   Tab/right-click: settings   F2: manual   F3: video   F5: rescan folders   F11: fullscreen"
-	}
+	st := a.statusLine(hint("ok") + "/double-click: play   Arrows/wheel: move   " + hint("back") + ": clear search / back   " + flip +
+		hint("info") + "/click info: full info   " + hint("sort") + ": sort   " + hint("favorite") + ": favorite   " + hint("menu") + "/right-click: settings   " +
+		hint("manual") + ": manual   " + hint("video") + ": video   " + hint("rescan") + ": rescan folders   " + hint("fullscreen") + ": fullscreen")
 	stY, stW := float64(a.h)-a.px(th.SmallSize*1.7), float64(a.w)-2*pad
 	if where == "status" {
 		a.drawText(dst, count, a.countFace, float64(a.w)-pad-cw, stY+a.px(th.SmallSize)*1.2-ch, countCol) // bottom-aligned with the status text
@@ -393,7 +398,7 @@ func (a *app) drawGrid(dst *ebiten.Image) {
 			continue
 		}
 		a.rects = append(a.rects, hitRect{i: i, x: x, y: y, w: tw, h: tht})
-		g := a.lib.Games[gi]
+		g := a.gameAt(gi)
 		bg := th.Tile
 		if i == a.sel {
 			bg = th.TileSel
@@ -407,6 +412,10 @@ func (a *app) drawGrid(dst *ebiten.Image) {
 			a.drawText(clip, line, a.font, x+a.px(10), y+a.px(12)+float64(li)*lineH, th.Text)
 		}
 		a.drawText(clip, sourceLabel(g), a.small, x+a.px(10), y+tht-a.px(th.SmallSize*1.8), th.Dim)
+		if isFolder(g) {
+			fs := a.px(th.SmallSize * 1.6)
+			drawFolder(clip, x+tw-a.px(10)-fs*1.25, y+tht-a.px(10)-fs, fs*1.25, fs, th.Accent)
+		}
 	}
 }
 
@@ -455,7 +464,7 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 			}
 		}
 		for _, p := range items {
-			g := a.lib.Games[a.shown[p.i]]
+			g := a.gameAt(a.shown[p.i])
 			if th.Layout == theme.Spines {
 				sc := 1 + (th.Box.Zoom-1)*p.t
 				ws := sw * math.Cos(p.theta) * sc

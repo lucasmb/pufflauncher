@@ -40,8 +40,9 @@ Sizes are in pixels at 100% scaling (they grow with the display scale). Colors a
 
 ```toml
 name = "My Theme"   # for you; the settings list shows the folder name
+library = ""        # another theme to start from (see Building on another theme)
 layout = "grid"     # grid, spines, fronts or carousel (see Layouts)
-font = ""           # a .ttf/.otf file in the theme folder; empty = built-in font
+font = ""           # a .ttf/.otf file in the theme folder; empty = built-in font. Used on every page
 font_size = 16      # main text
 small_size = 13     # labels, status line
 caption_size = 21   # the selected game's name under shelves and the carousel
@@ -56,6 +57,79 @@ padding = 20        # space around the edges
 | `spines`   | boxes on shelves showing their spines; the selected one slides out and turns to its cover | `[shelf]`   |
 | `fronts`   | box fronts on shelves; the selected one lifts and grows                                 | `[shelf]`   |
 | `carousel` | an endless ring of boxes (solid 3D or flat), logos or marquees, horizontal or vertical | `[carousel]` + `[shelf]` box size |
+
+### Building on another theme
+
+A theme has three views: the **systems** page where you pick a system, the **library** of that system's
+games, and the **item** view (the info pane). `library = "<theme name>"` starts from another theme's settings.
+That can be a built-in or a user theme. Anything this file sets wins. So a theme can keep its own colours,
+font and background, and borrow the game layout of `carousel`:
+
+```toml
+library = "carousel"
+font = "MyFont.ttf"
+[colors]
+accent = "#ff3c78"
+[background]
+image = "bg.jpg"
+[systems]
+layout = "strip"
+```
+
+Images and fonts are looked up in this theme's folder first, then in the library theme's. Only one level is
+followed: a `library` set in the library theme is ignored.
+
+### `[systems]`
+
+The page where you pick a system. A system's subfolders (`snes/translations`…) are not here: they show as
+folders inside its library.
+
+```toml
+[systems]
+layout = "list"     # list:  rows, picture on the left, info on the right
+                    # grid:  cards wrapping across the window
+                    # strip: one row of cards, scrolling sideways around the selected one
+show = ["image", "label", "count"]   # any of: image, label, maker, year, count, description
+image = "systems/{system}.png"   # picture per system in the theme folder; {system} is the folder name (snes, psx…)
+item_width = 260    # card size in grid and strip
+item_height = 200
+gap = 20            # space between cards
+cards = true        # grid and strip: false drops the cards, so pictures float and every entry
+                    # but the selected one is dimmed (good for transparent controller pictures)
+```
+
+- `image`: the system's picture. Systems without one show their name. With `label` left out, the name is shown
+  only for systems that have no picture, so logo images can stand alone.
+- `maker`, `year`, `count`: a dim line under the name (cards) or at the right (list), in the order listed.
+- `description`: the selected system's description, under the entries.
+
+Every system has a built-in name, maker and first-release year. A theme can change them and add a
+description:
+
+```toml
+[systems.info.snes]
+label = "Super Famicom"
+maker = "Nintendo"
+year = 1990
+description = "Nintendo's 16-bit console, home of Mode 7 racing and big RPGs."
+```
+
+### Window shapes: `[aspect]`
+
+The window's shape picks one of `16:9`, `16:10`, `4:3` or `1:1` (the closest; tall windows count as 1:1).
+A table for that shape is applied over the rest of the file. Any setting can go in it:
+
+```toml
+[aspect."4:3"]
+font_size = 14
+[aspect."4:3".pane]
+position = "bottom"
+size = 220
+[aspect."1:1".systems]
+layout = "list"
+```
+
+The theme reloads when you resize the window across shapes, or go fullscreen.
 
 ### `[colors]`
 
@@ -87,7 +161,9 @@ gap = 16
 
 ```toml
 [shelf]
-box_width = 150      # cover size; the carousel scales it to fill the window, keeping this shape
+box_width = 150      # cover size; the carousel scales it to fill the window, keeping this shape. 3D boxes
+                     # (carousel art = "box3d") keep their own shape inside box_height × box_height:
+                     # portrait boxes are box_height tall, landscape ones (SNES, N64) box_height wide
 box_height = 210
 spine_width = 34     # spines layout
 gap = 4              # space between boxes
@@ -159,7 +235,9 @@ is not set.
 
 ### `[pane]`
 
-The info panel for the selected game.
+The info panel for the selected game. F1, R2 on a gamepad, or a click on the pane opens it full screen (the
+item view), with the same sections and bigger text. You can keep moving through the games there. Esc, F1 or
+another click closes it. This works with `position = "none"` too.
 
 ```toml
 [pane]
@@ -171,7 +249,7 @@ text_size = 15       # everything else in the pane
 ```
 
 - `art`: a fixed frame showing the game's mix image (turn on "Mix image" in settings), else its cover and
-  spine. Once a game stays selected for 4 seconds, its downloaded video plays here instead, muted, if
+  spine. Once a game stays selected for 4 seconds, its downloaded video plays here instead, with its sound (unless Settings → Sounds is off), if
   `ffmpeg` and `ffprobe` are installed. The frame keeps its size, so the text below never jumps.
 - `title`: name; source, year and medium; the score as a bar out of 20 and the age rating.
 - `details`: genre, players, developer and publisher, whichever are known.
@@ -275,6 +353,40 @@ position = "bottom"
 size = 160
 sections = ["title", "details", "description"]
 ```
+
+## 5. A complete user theme: `themes/pufftheme`
+
+The repo ships one theme the way a user would make it: a plain folder outside the app, not built in. Point
+**Settings → Extra theme folders** at the repo's `themes/` folder (or copy `pufftheme/` into your themes
+folder) and pick **pufftheme**. It is a good template, as it uses most of the settings above.
+
+Its folder shows a tidy way to lay out a theme. pufflauncher only reads the paths `theme.toml` names, so the
+folder names are a convention, not a rule:
+
+```
+pufftheme/
+├── theme.toml
+├── README.md                  credits and licences for everything in the folder
+├── fonts/                     .ttf / .otf files, with their licence (font = "fonts/GoogleSansFlex.ttf")
+├── backgrounds/               window backgrounds ([background] image = "backgrounds/ambient.jpg")
+├── images/
+│   └── controllers/<system>.png   systems page pictures ([systems] image = "images/controllers/{system}.png")
+└── bezels/<system>.png        16:9 bezels per system; kept for later, pufflauncher doesn't draw bezels yet
+```
+
+What it uses:
+
+- `[systems]`: a `strip` without cards (`cards = false`), with maker, year, count and a description per system
+  from `[systems.info.<name>]`.
+- `[aspect."4:3"]` moves the info pane to the bottom; `[aspect."1:1"]` switches the systems page to a grid of cards.
+- The library is a `carousel` of 3D boxes. Its count sits beside the selected game's name.
+
+**Getting system pictures from ScreenScraper.** Each system on ScreenScraper has media of its own:
+`controller`, `photo`, `wheel` (logo), `background`, `bezel-16-9`, `bezel-4-3` and more. The
+`systemesListe.php` API call lists them with a download URL per region (it needs a developer id and your
+login, as the game scraper does). pufftheme took `controller` (ScummVM has none, so it uses `photo`) and
+`bezel-16-9`, preferring the `us`, then `wor`, `eu` and `jp` regions. Save each one as
+`<system folder name>.png` (`megadrive.png`, `genesis.png`: both are system 1 on ScreenScraper).
 
 ## Tips
 

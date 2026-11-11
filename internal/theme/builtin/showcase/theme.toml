@@ -30,3 +30,8 @@ scanlines = 0.18
 position = "right"   # right, left, bottom or none
 size = 400           # width for right/left, height for bottom
 sections = ["art", "title", "details", "media", "description"]
+
+# The systems page: a grid of cards with maker, year and games count.
+[systems]
+layout = "grid"
+show = ["image", "label", "maker", "year", "count"]

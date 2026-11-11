@@ -28,6 +28,7 @@ const (
 
 type Theme struct {
 	Name      string  `toml:"name"`
+	Library   string  `toml:"library"` // theme whose settings this one starts from; its own keys win
 	Layout    string  `toml:"layout"`
 	Font      string  `toml:"font"` // .ttf/.otf file in the theme folder; empty = built-in
 	FontSize  float64 `toml:"font_size"`
@@ -44,9 +45,63 @@ type Theme struct {
 	Back    Back    `toml:"background"`
 	Count   Count   `toml:"count"`
 	Box     Box     `toml:"box"`
+	Systems Systems `toml:"systems"`
 
-	Dir string `toml:"-"` // theme folder; "" for built-ins
+	// Aspect holds overrides per window shape (see Aspects), decoded over the rest.
+	Aspect map[string]toml.Primitive `toml:"aspect"`
+	Varies bool                      `toml:"-"` // some [aspect] table exists: reload when the window shape changes
+
+	Dir    string `toml:"-"` // theme folder; "" for built-ins
+	LibDir string `toml:"-"` // the library theme's folder, for its images and fonts
 }
+
+// Aspects are the window shapes a theme can override settings for, as [aspect."4:3"].
+var Aspects = []string{"16:9", "16:10", "4:3", "1:1"}
+
+// Nearest is the entry of Aspects closest to a w × h window; portrait windows get 1:1.
+func Nearest(w, h int) string {
+	if h <= 0 {
+		return Aspects[0]
+	}
+	r, best, out := float64(w)/float64(h), 99.0, ""
+	for _, a := range Aspects {
+		var x, y float64
+		fmt.Sscanf(a, "%g:%g", &x, &y)
+		if d := abs(r - x/y); d < best {
+			best, out = d, a
+		}
+	}
+	return out
+}
+
+func abs(x float64) float64 { return max(x, -x) }
+
+// Systems is the page where a system is picked.
+type Systems struct {
+	Layout string   `toml:"layout"` // see SysLayouts
+	Show   []string `toml:"show"`   // any of SysShow, in display order
+	Image  string   `toml:"image"`  // per-system picture in the theme folder; {system} is its folder name
+	ItemW  float64  `toml:"item_width"`
+	ItemH  float64  `toml:"item_height"`
+	Gap    float64  `toml:"gap"`
+	Cards  bool     `toml:"cards"` // grid and strip: entries on cards; false = floating, others dimmed
+	// Info overrides or adds to the built-in system info, keyed by folder name ([systems.info.snes]).
+	Info map[string]SysInfo `toml:"info"`
+}
+
+type SysInfo struct {
+	Label       string `toml:"label"`
+	Maker       string `toml:"maker"`
+	Year        int    `toml:"year"`
+	Description string `toml:"description"`
+}
+
+// SysLayouts: list (rows), grid (cards wrapping across the window) or strip (one row of
+// cards, scrolling sideways around the selected one).
+var SysLayouts = []string{"list", "grid", "strip"}
+
+// SysShow is what a system entry can show; description is the selected system's, under the entries.
+var SysShow = []string{"image", "label", "maker", "year", "count", "description"}
 
 type Colors struct {
 	Bg        Color `toml:"background"`
@@ -208,6 +263,8 @@ func Default() Theme {
 		Ring: Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d", Boxes: "solid",
 			Orientation: "horizontal", Position: "center"},
 		Pane: Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections), TitleSz: 24, TextSz: 15}, // clone: toml decodes into it in place
+		Systems: Systems{Layout: "list", Show: []string{"image", "label", "count"}, Image: "systems/{system}.png",
+			ItemW: 260, ItemH: 200, Gap: 20, Cards: true},
 	}
 }
 
@@ -237,30 +294,63 @@ func List(dirs []string) []string {
 	return names
 }
 
-// Load finds theme name in dirs (user themes win over built-ins with the same name).
-func Load(name string, dirs []string) (Theme, error) {
+// Load finds theme name in dirs (user themes win over built-ins with the same name), for a
+// window of shape aspect (see Nearest). A theme naming a library theme is decoded over it.
+func Load(name string, dirs []string, aspect string) (Theme, error) {
 	t := Default()
+	b, dir, where, err := find(name, dirs)
+	if err != nil {
+		return t, err
+	}
+	var head struct{ Library string }
+	toml.Decode(string(b), &head) // errors show up in the full decode below
+	if head.Library != "" && head.Library != name {
+		lb, ldir, lwhere, err := find(head.Library, dirs)
+		if err != nil {
+			return Default(), fmt.Errorf("%s/theme.toml: library %w", where, err)
+		}
+		if err := decode(&t, lb, lwhere, aspect); err != nil {
+			return Default(), err
+		}
+		t.LibDir = ldir
+	}
+	t.Dir = dir
+	return t, decode(&t, b, where, aspect)
+}
+
+// find reads theme name's theme.toml: its bytes, folder ("" if built in) and a name for errors.
+func find(name string, dirs []string) (b []byte, dir, where string, err error) {
 	if name == "" || name == "default" {
-		return t, nil
+		return nil, "", "default", nil
 	}
 	for _, d := range dirs {
 		dir := filepath.Join(d, name)
-		b, err := os.ReadFile(filepath.Join(dir, "theme.toml"))
-		if err == nil {
-			t.Dir = dir
-			return t, decode(&t, b, dir)
+		if b, err := os.ReadFile(filepath.Join(dir, "theme.toml")); err == nil {
+			return b, dir, dir, nil
 		}
 	}
-	b, err := builtin.ReadFile("builtin/" + name + "/theme.toml")
-	if err != nil {
-		return Default(), fmt.Errorf("theme %q not found", name)
+	if b, err = builtin.ReadFile("builtin/" + name + "/theme.toml"); err != nil {
+		return nil, "", "", fmt.Errorf("theme %q not found", name)
 	}
-	return t, decode(&t, b, "built-in "+name)
+	return b, "", "built-in " + name, nil
 }
 
-func decode(t *Theme, b []byte, where string) error {
-	if _, err := toml.Decode(string(b), t); err != nil {
+func decode(t *Theme, b []byte, where, aspect string) error {
+	t.Aspect = nil // tables are tied to this file's metadata
+	md, err := toml.Decode(string(b), t)
+	if err != nil {
 		return fmt.Errorf("%s/theme.toml: %w", where, err)
+	}
+	for k := range t.Aspect {
+		if !slices.Contains(Aspects, k) {
+			return fmt.Errorf("%s/theme.toml: aspect must be one of %v, not %q", where, Aspects, k)
+		}
+	}
+	t.Varies = t.Varies || len(t.Aspect) > 0
+	if p, ok := t.Aspect[aspect]; ok {
+		if err := md.PrimitiveDecode(p, t); err != nil {
+			return fmt.Errorf("%s/theme.toml [aspect.%q]: %w", where, aspect, err)
+		}
 	}
 	switch t.Layout {
 	case Grid, Spines, Fronts, Carousel:
@@ -310,12 +400,29 @@ func decode(t *Theme, b []byte, where string) error {
 	if t.Pane.Size <= 0 || t.Pane.TitleSz <= 0 || t.Pane.TextSz <= 0 || t.Caption <= 0 {
 		return fmt.Errorf("%s/theme.toml: pane size, title_size, text_size and caption_size must be above 0", where)
 	}
+	if !slices.Contains(SysLayouts, t.Systems.Layout) || t.Systems.ItemW <= 0 || t.Systems.ItemH <= 0 || t.Systems.Gap < 0 {
+		return fmt.Errorf("%s/theme.toml: systems layout must be one of %v, item_width and item_height above 0", where, SysLayouts)
+	}
+	for _, s := range t.Systems.Show {
+		if !slices.Contains(SysShow, s) {
+			return fmt.Errorf("%s/theme.toml: unknown systems show %q (use %v)", where, s, SysShow)
+		}
+	}
 	return nil
 }
 
-// Asset resolves a path named in theme.toml; "" if unset or the theme is built-in.
+// Asset resolves a path named in theme.toml: in the theme's folder, else in its library
+// theme's; "" if unset or both are built in.
 func (t Theme) Asset(p string) string {
-	if p == "" || t.Dir == "" {
+	if p == "" {
+		return ""
+	}
+	if t.LibDir != "" {
+		if _, err := os.Stat(filepath.Join(t.Dir, p)); t.Dir == "" || err != nil {
+			return filepath.Join(t.LibDir, p)
+		}
+	}
+	if t.Dir == "" {
 		return ""
 	}
 	return filepath.Join(t.Dir, p)

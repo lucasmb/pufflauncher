@@ -8,7 +8,7 @@ import (
 )
 
 func TestFitShelf(t *testing.T) {
-	th, err := theme.Load("retro-shelf", nil)
+	th, err := theme.Load("retro-shelf", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

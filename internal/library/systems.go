@@ -17,34 +17,36 @@ type System struct {
 	Exts  []string // ROM file extensions; nil for scummvm and dos, whose games are folders
 	Cores []string // RetroArch cores (without "_libretro") that play it, best first
 	SSID  int      // ScreenScraper system id; 0 = not on ScreenScraper
+	Maker string   // who made it, for the systems page
+	Year  int      // first release
 }
 
 // Systems are the systems pufflauncher knows, in the order the systems page lists them.
 var Systems = []System{
-	{ScummVM, "ScummVM", nil, []string{"scummvm"}, 123},
-	{DOS, "DOS (PC)", nil, []string{"dosbox_pure", "dosbox_core", "dosbox_svn"}, 135},
-	{"nes", "Nintendo Entertainment System", exts(".7z .fds .nes .unf .unif .zip"), []string{"mesen", "mesen2", "nestopia", "fceumm", "quicknes"}, 3},
+	{ScummVM, "ScummVM", nil, []string{"scummvm"}, 123, "ScummVM", 2001},
+	{DOS, "DOS (PC)", nil, []string{"dosbox_pure", "dosbox_core", "dosbox_svn"}, 135, "Microsoft", 1981},
+	{"nes", "Nintendo Entertainment System", exts(".7z .fds .nes .unf .unif .zip"), []string{"mesen", "mesen2", "nestopia", "fceumm", "quicknes"}, 3, "Nintendo", 1983},
 	{SNES, "Super Nintendo", exts(".7z .bin .bml .bs .bsx .dx2 .fig .gd3 .gd7 .mgd .sfc .smc .st .swc .zip"),
-		[]string{"snes9x", "snes9x2010", "snes9x2005_plus", "bsnes", "bsnes_hd_beta", "bsnes_mercury_accuracy", "mednafen_supafaust", "mesen-s", "mesen2"}, 4},
-	{"n64", "Nintendo 64", exts(".7z .bin .d64 .n64 .ndd .u1 .v64 .z64 .zip"), []string{"mupen64plus_next", "parallel_n64"}, 14},
-	{"gb", "Nintendo Game Boy", exts(".7z .dmg .gb .gbx .zip"), []string{"gambatte", "sameboy", "gearboy", "tgbdual", "mgba", "vbam"}, 9},
-	{"gbc", "Nintendo Game Boy Color", exts(".7z .cgb .gbc .zip"), []string{"gambatte", "sameboy", "gearboy", "tgbdual", "mgba", "vbam"}, 10},
-	{"gba", "Nintendo Game Boy Advance", exts(".7z .agb .gba .zip"), []string{"mgba", "vbam", "vba_next", "gpsp"}, 12},
-	{"nds", "Nintendo DS", exts(".7z .bin .dsi .ids .nds .zip"), []string{"melondsds", "melonds", "desmume", "desmume2015"}, 15},
-	{"gc", "Nintendo GameCube", exts(".7z .ciso .dol .elf .gcm .gcz .iso .m3u .rvz .tgc .wbfs .wia .zip"), []string{"dolphin"}, 13},
-	{"wii", "Nintendo Wii", exts(".7z .ciso .dol .elf .gcm .gcz .iso .m3u .rvz .tgc .wad .wbfs .wia .zip"), []string{"dolphin"}, 16},
-	{"mastersystem", "Sega Master System", exts(".7z .bin .sms .zip"), []string{"genesis_plus_gx", "smsplus", "gearsystem", "picodrive"}, 2},
-	{"gamegear", "Sega Game Gear", exts(".7z .bin .gg .zip"), []string{"genesis_plus_gx", "gearsystem", "smsplus", "picodrive"}, 21},
-	{"megadrive", "Sega Mega Drive", exts(".7z .bin .gen .md .mdx .smd .zip"), []string{"genesis_plus_gx", "picodrive", "blastem", "clownmdemu"}, 1},
-	{"genesis", "Sega Genesis", exts(".7z .bin .gen .md .mdx .smd .zip"), []string{"genesis_plus_gx", "picodrive", "blastem", "clownmdemu"}, 1},
-	{"sega32x", "Sega 32X", exts(".32x .7z .bin .chd .cue .iso .m3u .zip"), []string{"picodrive"}, 19},
-	{"segacd", "Sega CD", exts(".7z .bin .chd .cue .iso .m3u .zip"), []string{"genesis_plus_gx", "picodrive"}, 20},
-	{"saturn", "Sega Saturn", exts(".7z .bin .ccd .chd .cue .iso .m3u .mds .toc .zip"), []string{"mednafen_saturn", "kronos", "yabasanshiro", "yabause"}, 22},
-	{"dreamcast", "Sega Dreamcast", exts(".7z .cdi .chd .cue .gdi .iso .m3u .zip"), []string{"flycast"}, 23},
+		[]string{"snes9x", "snes9x2010", "snes9x2005_plus", "bsnes", "bsnes_hd_beta", "bsnes_mercury_accuracy", "mednafen_supafaust", "mesen-s", "mesen2"}, 4, "Nintendo", 1990},
+	{"n64", "Nintendo 64", exts(".7z .bin .d64 .n64 .ndd .u1 .v64 .z64 .zip"), []string{"mupen64plus_next", "parallel_n64"}, 14, "Nintendo", 1996},
+	{"gb", "Nintendo Game Boy", exts(".7z .dmg .gb .gbx .zip"), []string{"gambatte", "sameboy", "gearboy", "tgbdual", "mgba", "vbam"}, 9, "Nintendo", 1989},
+	{"gbc", "Nintendo Game Boy Color", exts(".7z .cgb .gbc .zip"), []string{"gambatte", "sameboy", "gearboy", "tgbdual", "mgba", "vbam"}, 10, "Nintendo", 1998},
+	{"gba", "Nintendo Game Boy Advance", exts(".7z .agb .gba .zip"), []string{"mgba", "vbam", "vba_next", "gpsp"}, 12, "Nintendo", 2001},
+	{"nds", "Nintendo DS", exts(".7z .bin .dsi .ids .nds .zip"), []string{"melondsds", "melonds", "desmume", "desmume2015"}, 15, "Nintendo", 2004},
+	{"gc", "Nintendo GameCube", exts(".7z .ciso .dol .elf .gcm .gcz .iso .m3u .rvz .tgc .wbfs .wia .zip"), []string{"dolphin"}, 13, "Nintendo", 2001},
+	{"wii", "Nintendo Wii", exts(".7z .ciso .dol .elf .gcm .gcz .iso .m3u .rvz .tgc .wad .wbfs .wia .zip"), []string{"dolphin"}, 16, "Nintendo", 2006},
+	{"mastersystem", "Sega Master System", exts(".7z .bin .sms .zip"), []string{"genesis_plus_gx", "smsplus", "gearsystem", "picodrive"}, 2, "Sega", 1985},
+	{"gamegear", "Sega Game Gear", exts(".7z .bin .gg .zip"), []string{"genesis_plus_gx", "gearsystem", "smsplus", "picodrive"}, 21, "Sega", 1990},
+	{"megadrive", "Sega Mega Drive", exts(".7z .bin .gen .md .mdx .smd .zip"), []string{"genesis_plus_gx", "picodrive", "blastem", "clownmdemu"}, 1, "Sega", 1988},
+	{"genesis", "Sega Genesis", exts(".7z .bin .gen .md .mdx .smd .zip"), []string{"genesis_plus_gx", "picodrive", "blastem", "clownmdemu"}, 1, "Sega", 1989},
+	{"sega32x", "Sega 32X", exts(".32x .7z .bin .chd .cue .iso .m3u .zip"), []string{"picodrive"}, 19, "Sega", 1994},
+	{"segacd", "Sega CD", exts(".7z .bin .chd .cue .iso .m3u .zip"), []string{"genesis_plus_gx", "picodrive"}, 20, "Sega", 1991},
+	{"saturn", "Sega Saturn", exts(".7z .bin .ccd .chd .cue .iso .m3u .mds .toc .zip"), []string{"mednafen_saturn", "kronos", "yabasanshiro", "yabause"}, 22, "Sega", 1994},
+	{"dreamcast", "Sega Dreamcast", exts(".7z .cdi .chd .cue .gdi .iso .m3u .zip"), []string{"flycast"}, 23, "Sega", 1998},
 	{"psx", "Sony PlayStation", exts(".7z .bin .cbn .ccd .chd .cue .ecm .exe .img .iso .m3u .mdf .mds .pbp .toc .z .zip .znx"),
-		[]string{"mednafen_psx_hw", "mednafen_psx", "pcsx_rearmed", "swanstation", "duckstation"}, 57}, // duckstation: older libretro build some installs still have
-	{"pcengine", "NEC PC Engine", exts(".7z .ccd .chd .cue .img .iso .m3u .pce .sgx .toc .zip"), []string{"mednafen_pce", "mednafen_pce_fast", "mednafen_supergrafx", "geargrafx"}, 31},
-	{"atari2600", "Atari 2600", exts(".7z .a26 .bin .zip"), []string{"stella", "stella2014", "stella2023"}, 26},
+		[]string{"mednafen_psx_hw", "mednafen_psx", "pcsx_rearmed", "swanstation", "duckstation"}, 57, "Sony", 1994}, // duckstation: older libretro build some installs still have
+	{"pcengine", "NEC PC Engine", exts(".7z .ccd .chd .cue .img .iso .m3u .pce .sgx .toc .zip"), []string{"mednafen_pce", "mednafen_pce_fast", "mednafen_supergrafx", "geargrafx"}, 31, "NEC", 1987},
+	{"atari2600", "Atari 2600", exts(".7z .a26 .bin .zip"), []string{"stella", "stella2014", "stella2023"}, 26, "Atari", 1977},
 }
 
 func exts(s string) []string { return strings.Fields(s) }

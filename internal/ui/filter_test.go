@@ -2,9 +2,11 @@ package ui
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
+	"github.com/lucasmb/pufflauncher/internal/theme"
 )
 
 func TestFilter(t *testing.T) {
@@ -40,5 +42,43 @@ func TestMove(t *testing.T) {
 		if got := move(c.sel, 7, 3, c.dx, c.dy); got != c.want {
 			t.Errorf("move(%d,%d,%d) = %d, want %d", c.sel, c.dx, c.dy, got, c.want)
 		}
+	}
+}
+
+// A console lists its subfolders first, as entries that open them; back returns onto the
+// folder. DOS lists the games of every folder.
+func TestFolders(t *testing.T) {
+	games := []library.Game{
+		{ID: "a", Name: "Aladdin", System: "snes"},
+		{ID: "b", Name: "Bomberman", System: "snes", Group: "hacks"},
+		{ID: "c", Name: "Chrono", System: "snes", Group: "translations"},
+		{ID: "d", Name: "Doom", System: library.DOS, Group: "shareware"},
+	}
+	a := &app{lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: theme.Default(), cols: 1}
+	a.refilter()
+	var names []string
+	for _, gi := range a.shown {
+		names = append(names, a.gameAt(gi).Name)
+	}
+	if !slices.Equal(names, []string{"hacks", "translations", "Aladdin"}) || !isFolder(a.gameAt(a.shown[1])) || a.shownGames() != 1 || a.libTotal() != 1 {
+		t.Fatalf("snes library: %v", names)
+	}
+	a.sel = 1
+	a.launch() // on a folder: opens it
+	if a.group != "translations" || len(a.shown) != 1 || a.gameAt(a.shown[0]).Name != "Chrono" {
+		t.Fatalf("opened %q: %v", a.group, a.shown)
+	}
+	a.leaveLibrary()
+	if a.group != "" || !a.opened || a.sel != 1 {
+		t.Fatalf("back: group %q opened %v sel %d", a.group, a.opened, a.sel)
+	}
+	a.leaveLibrary()
+	if a.opened || a.system != "" {
+		t.Fatal("back from a library goes to the systems page")
+	}
+	a.system, a.opened = library.DOS, true
+	a.refilter()
+	if len(a.shown) != 1 || a.gameAt(a.shown[0]).Name != "Doom" {
+		t.Fatalf("dos: %v", a.shown)
 	}
 }

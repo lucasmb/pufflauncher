@@ -15,7 +15,7 @@ wall_top = "#161628"
 wall_bottom = "#030306"
 
 [shelf]
-box_width = 170   # flat covers are drawn at this size; 3D boxes keep their own shape at this height
+box_width = 170   # flat covers are drawn at this size; 3D boxes keep their own shape inside box_height × box_height (landscape ones are box_height wide)
 box_height = 240
 
 [carousel]

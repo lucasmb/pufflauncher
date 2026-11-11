@@ -24,19 +24,23 @@ type Config struct {
 	// ScummVM's is the scummvm setting above.
 	Programs map[string]string `toml:"programs"`
 	// Replaced by emulators/programs; read once to carry old settings over, never written.
-	Runner         string   `toml:"runner,omitempty"`
-	RetroArchCore  string   `toml:"retroarch_core,omitempty"`
-	SNESCore       string   `toml:"snes_core,omitempty"`
-	DOSBox         string   `toml:"dosbox,omitempty"`
-	Theme          string   `toml:"theme"`           // theme folder name; "default" is built in
-	Fullscreen     bool     `toml:"fullscreen"`      // start the app fullscreen
-	PlayFullscreen bool     `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
-	GameDirs       []string `toml:"game_dirs"`       // scanned for games
-	AssetDirs      []string `toml:"asset_dirs"`      // extra folders with cover/spine images
-	ThemeDirs      []string `toml:"theme_dirs"`      // extra folders containing theme folders
-	Icon           string   `toml:"icon"`            // window icon image; empty = OS default
-	Scrapers       Scrapers `toml:"scrapers"`
-	path           string
+	Runner         string `toml:"runner,omitempty"`
+	RetroArchCore  string `toml:"retroarch_core,omitempty"`
+	SNESCore       string `toml:"snes_core,omitempty"`
+	DOSBox         string `toml:"dosbox,omitempty"`
+	Theme          string `toml:"theme"`           // theme folder name; "default" is built in
+	Fullscreen     bool   `toml:"fullscreen"`      // start the app fullscreen
+	PlayFullscreen bool   `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
+	Mute           bool   `toml:"mute"`            // no UI sounds or video sound; also keeps the audio device closed
+	// Controls rebinds actions ("info", "flip"…) to key names ("F1") and "Pad <button>" ("Pad R2");
+	// actions left out keep their defaults.
+	Controls  map[string][]string `toml:"controls"`
+	GameDirs  []string            `toml:"game_dirs"`  // scanned for games
+	AssetDirs []string            `toml:"asset_dirs"` // extra folders with cover/spine images
+	ThemeDirs []string            `toml:"theme_dirs"` // extra folders containing theme folders
+	Icon      string              `toml:"icon"`       // window icon image; empty = OS default
+	Scrapers  Scrapers            `toml:"scrapers"`
+	path      string
 }
 
 type Scrapers struct {

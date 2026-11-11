@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/audio"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"golang.org/x/image/font/gofont/goregular"
@@ -48,10 +49,13 @@ type app struct {
 	group   string   // folder of system being browsed (snes/homebrew); "" = its main library
 	opened  bool     // a library is open; false shows the pick page (systems, or system's groups)
 	sysSel  int      // selected row on the pick page
+	detail  bool     // the info pane fills the window (item view)
+	aspect  string   // window shape the theme was loaded for, see theme.Nearest
 	sort    string   // sorts entry; not saved, so every start is by name
 	query   string
-	shown   []int // indexes into lib.Games after filtering
-	sel     int   // index into shown
+	shown   []int          // indexes into lib.Games after filtering, then into folders past its end (gameAt)
+	folders []library.Game // the open console library's subfolders, see refilter
+	sel     int            // index into shown
 	scroll  float64
 	cols    int
 	boxK    float64 // shelf box scale from fitShelf
@@ -89,6 +93,11 @@ type app struct {
 	canvas          *ebiten.Image // offscreen target when post effects are on
 	fx              *ebiten.Shader
 	bgImg, plankImg *ebiten.Image
+	sysImgs         map[string]*ebiten.Image // systems page pictures by system; nil = theme has none
+	sounds          map[string]*audio.Player // UI blips, see sound.go
+	lastSel         selState                 // selection last frame, so moves play a blip
+	lastStatus      string                   // status message on screen, and since when (see statusLine)
+	statusAt        time.Time
 	bgCur, bgPrev   *ebiten.Image // selected game's background art, and the one fading out
 	bgFade          float64       // 0..1 progress of the cross-fade from bgPrev to bgCur
 	// video preview: see preview.go
@@ -118,6 +127,11 @@ func Run(lib *library.Library, cfg *config.Config, binOverride string) error {
 	a := &app{cfg: cfg, binOverride: binOverride, lib: lib, scale: 1, cols: 1, boxK: 1, lastIdx: -1,
 		fontSrc: src, fx: fx, artCh: make(chan artResult, 64), arts: map[string]*boxArt{}}
 	loadPadMappings(filepath.Dir(cfg.Path()))
+	if err := applyControls(cfg.Controls); err != nil {
+		slog.Warn("controls", "err", err)
+		a.status = err.Error()
+	}
+	a.aspect = theme.Nearest(1280, 800) // the window size set below
 	a.applyTheme()
 	a.refreshPresent()
 	a.refilter()
@@ -144,14 +158,51 @@ func (a *app) Layout(ow, oh int) (int, int) {
 
 func (a *app) px(v float64) float64 { return v * a.scale }
 
+// statusTime is how long a message stays in the status line before the key help returns.
+const statusTime = 6 * time.Second
+
+// statusLine is the status message, or help once the message has been up for statusTime and
+// no scan, download or game is running. Caller holds a.mu.
+func (a *app) statusLine(help string) string {
+	if a.status != a.lastStatus {
+		a.lastStatus, a.statusAt = a.status, time.Now()
+	}
+	if a.status == "" || (time.Since(a.statusAt) > statusTime && !a.busy.Load() && !a.scraping.Load()) {
+		return help
+	}
+	return a.status
+}
+
 func (a *app) setStatus(s string) {
 	a.mu.Lock()
 	a.status = s
 	a.mu.Unlock()
 }
 
+// gameAt is entry gi of a.shown: a game, or past the end of lib.Games, a folder entry.
+func (a *app) gameAt(gi int) library.Game {
+	if gi < len(a.lib.Games) {
+		return a.lib.Games[gi]
+	}
+	if k := gi - len(a.lib.Games); k < len(a.folders) {
+		return a.folders[k]
+	}
+	return library.Game{} // shortcut: only between a library change and its refilter
+}
+
 func (a *app) refilter() {
 	a.shown = filter(a.lib.Games, a.query, a.system, a.group, a.sort)
+	a.folders = nil
+	if a.group == "" && !flat(a.system) { // a console's subfolders come first, as entries
+		a.folders = folders(a.lib.Games, a.system)
+		var fs []int
+		for k, f := range a.folders {
+			if matches(f.Name, a.query) {
+				fs = append(fs, len(a.lib.Games)+k)
+			}
+		}
+		a.shown = append(fs, a.shown...)
+	}
 	a.sel = min(a.sel, max(len(a.shown)-1, 0))
 	clear(a.open) // indexes changed
 	a.snapCarousel()
@@ -161,11 +212,11 @@ func (a *app) refilter() {
 func (a *app) reorder() {
 	id := ""
 	if len(a.shown) > 0 {
-		id = a.lib.Games[a.shown[a.sel]].ID
+		id = a.gameAt(a.shown[a.sel]).ID
 	}
 	a.refilter()
 	for i, gi := range a.shown {
-		if a.lib.Games[gi].ID == id {
+		if a.gameAt(gi).ID == id {
 			a.sel = i
 		}
 	}
@@ -176,7 +227,7 @@ func (a *app) reorder() {
 // applyTheme loads cfg.Theme with its font and images. Errors fall back to the
 // default theme and show in the status line. Caller holds a.mu (or is Run).
 func (a *app) applyTheme() {
-	th, err := theme.Load(a.cfg.Theme, a.cfg.ThemeSearchDirs())
+	th, err := theme.Load(a.cfg.Theme, a.cfg.ThemeSearchDirs(), a.aspect)
 	if err != nil {
 		slog.Warn("theme", "name", a.cfg.Theme, "err", err)
 		a.status = err.Error()
@@ -203,6 +254,12 @@ func (a *app) applyTheme() {
 			img.Deallocate()
 		}
 	}
+	for _, img := range a.sysImgs {
+		if img != nil {
+			img.Deallocate()
+		}
+	}
+	a.sysImgs = nil
 	a.bgImg, a.plankImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank)
 	a.resetArt()
 	a.scroll = 0
@@ -226,12 +283,19 @@ func (a *app) Update() error {
 	if a.quit {
 		return ebiten.Termination
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF11) {
+	if pressed("fullscreen") {
 		ebiten.SetFullscreen(!ebiten.IsFullscreen())
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	defer a.moveSound()
 	a.watchPads()
+	if r := theme.Nearest(a.w, a.h); r != a.aspect && a.w > 0 {
+		a.aspect = r
+		if a.th.Varies {
+			a.applyTheme()
+		}
+	}
 	a.drainArt()
 	a.animate()
 	a.updatePreview()
@@ -253,25 +317,35 @@ func (a *app) Update() error {
 		a.openMenu()
 		return nil
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF5) {
+	if pressed("rescan") {
 		a.rescan()
 	}
 	if !a.opened {
 		a.updateSystems(in)
 		return nil
 	}
+	_, _, _, _, hasPane := a.paneRect()
+	if pressed("info") ||
+		(hasPane && inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) && a.inPane(ebiten.CursorPosition())) {
+		a.detail = !a.detail && len(a.shown) > 0
+		return nil
+	}
+	if in.back && a.detail {
+		a.detail = false
+		return nil
+	}
 	if in.back && a.query == "" {
 		a.leaveLibrary()
 		return nil
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF6) || padPressed(ebiten.StandardGamepadButtonFrontTopLeft) {
+	if pressed("sort") {
 		a.sort = sorts[(slices.Index(sorts, a.sort)+1)%len(sorts)]
 		a.reorder()
 		a.status = "Sorted by " + sortNames[a.sort]
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF7) || padPressed(ebiten.StandardGamepadButtonFrontTopRight) {
-		a.syncLib() // first, so the save can't undo a terminal scan
-		if len(a.shown) > 0 {
+	if pressed("favorite") {
+		a.syncLib()                                                // first, so the save can't undo a terminal scan
+		if len(a.shown) > 0 && a.shown[a.sel] < len(a.lib.Games) { // folders can't be favorites
 			g := &a.lib.Games[a.shown[a.sel]]
 			g.Favorite = !g.Favorite
 			a.status = map[bool]string{true: "Added to favorites: ", false: "Removed from favorites: "}[g.Favorite] + g.Name
@@ -329,20 +403,22 @@ func (a *app) Update() error {
 		a.ensureVisible()
 	}
 
-	a.updateMouse()
+	if !a.detail { // the item view covers the boxes, so clicks would hit hidden ones
+		a.updateMouse()
+	}
 	if in.ok {
 		a.launch()
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF2) || padPressed(ebiten.StandardGamepadButtonRightTop) {
+	if pressed("manual") {
 		a.openMedia("manual")
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF3) || padPressed(ebiten.StandardGamepadButtonCenterLeft) {
+	if pressed("video") {
 		a.openMedia("video")
 	}
-	if (inpututil.IsKeyJustPressed(ebiten.KeyF4) || padPressed(ebiten.StandardGamepadButtonRightLeft)) && a.th.Box.Flip && n > 0 {
+	if pressed("flip") && a.th.Box.Flip && n > 0 && !isFolder(a.gameAt(a.shown[a.sel])) {
 		a.flipOn = !a.flipOn
 	}
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonMiddle) && a.th.Box.Flip {
+	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonMiddle) && a.th.Box.Flip && n > 0 && !isFolder(a.gameAt(a.shown[a.sel])) {
 		if r := a.hit(ebiten.CursorPosition()); r != nil && r.i == a.sel {
 			a.flipOn = !a.flipOn
 		}
@@ -355,8 +431,11 @@ func (a *app) launch() {
 	if len(a.shown) == 0 {
 		return
 	}
-	idx := a.shown[a.sel]
-	g := a.lib.Games[idx] // copy: Command fills GameID/Name, written back when done
+	if f := a.gameAt(a.shown[a.sel]); isFolder(f) {
+		a.openGroup(f.Group)
+		return
+	}
+	g := a.lib.Games[a.shown[a.sel]] // copy: Command fills GameID/Name, written back when done
 	o, err := library.Opts(a.cfg, g.Sys())
 	if err != nil {
 		a.status = err.Error() + " (set it in settings: Tab)"

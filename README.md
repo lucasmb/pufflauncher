@@ -19,13 +19,15 @@ A fast, themeable frontend for ScummVM, DOS and console games, written in Go wit
                A .scummvm file in a subfolder of a game folder is not looked for
     dos/       a folder per game with a .bat named like the game that runs it (dos/Tyrian.bat/Tyrian.bat
                says "TYRIAN.EXE"), or a dosbox.conf whose [autoexec] does. An .exe alone is not enough.
-               .zip / .dosz games play with the DOSBox Pure core. A folder of game folders is a group
+               .zip / .dosz games play with the DOSBox Pure core. A folder of game folders is looked
+               into, and its games are listed with the rest
     snes/ psx/ nes/ …  ROMs and disc images. A .cue or .m3u hides the discs it lists, and a folder named
                like a ROM ("Game.m3u/") is one game, as in ES-DE
   ```
 
-  In a console folder, each subfolder (`snes/Translations`, `snes/Homebrew`) is a group: its games are not in
-  the main library but behind their own entry on that system's page.
+  In a console folder, each subfolder (`snes/Translations`, `snes/Homebrew`) shows in that system's library as
+  a folder, before the games: open it to see its games, and Back returns to the library. Every system's
+  folder name and supported files are in **[docs/SYSTEMS.md](docs/SYSTEMS.md)**.
 
   A game a scan can't find (drive unplugged, ScummVM not found) is hidden, not forgotten: its favorite, play
   times and save folder come back when it is found again. After 90 days unseen it is dropped.
@@ -77,11 +79,16 @@ bin/pufflauncher version             # print the version
 make help                            # test, race, vet, fmt-check, check, cross, pack, scrape, clean, bump
 ```
 
-**Keys:** arrows / D-pad move, Enter / A launches, type to search, Esc clears the search and then goes back to
-the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 changes the order (by name,
+**Keys:** arrows / D-pad move, Enter / A launches, type to search, Esc clears the search, then goes up out of a
+folder, then back to the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 changes the order (by name,
 favorites first, recently played; every start is by name), and F7 / R1 marks the selected game as a
 favorite (♥). F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
-viewer. The pane on the right shows the selected game's cover, spine, info, and which media it has.
+viewer. F1 / R2 (or a click on the pane) shows the selected game's info full screen. The pane on the right
+shows the selected game's cover, spine, info, and which media it has.
+
+These are the defaults. **Settings → Controls** rebinds any of them: pick an action, press Enter, then press the
+new key or gamepad button. A key taken from another action is removed there. Bindings are saved under
+`[controls]` in `config.toml` (`info = ["F1", "Pad R2"]`).
 
 **Mouse:** the wheel moves the selection (a row at a time; in the carousel, a box). Click selects, and a
 double-click plays. Drag the carousel to spin it. Right-click opens settings. In settings, hover and the
