@@ -9,12 +9,15 @@ import (
 	"image"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/audio"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"golang.org/x/image/font/gofont/goregular"
@@ -41,12 +44,21 @@ type app struct {
 	scraping atomic.Bool   // art downloads run alongside normal use
 	playing  *library.Game // game being started/played; shows the launch screen
 
-	query  string
-	shown  []int // indexes into lib.Games after filtering
-	sel    int   // index into shown
-	scroll float64
-	cols   int
-	boxK   float64 // shelf box scale from fitShelf
+	system  string   // system (folder name) chosen; "" shows the systems page
+	present []string // systems listed on the systems page, see refreshPresent
+	group   string   // folder of system being browsed (snes/homebrew); "" = its main library
+	opened  bool     // a library is open; false shows the pick page (systems, or system's groups)
+	sysSel  int      // selected row on the pick page
+	detail  bool     // the info pane fills the window (item view)
+	aspect  string   // window shape the theme was loaded for, see theme.Nearest
+	sort    string   // sorts entry; not saved, so every start is by name
+	query   string
+	shown   []int          // indexes into lib.Games after filtering, then into folders past its end (gameAt)
+	folders []library.Game // the open console library's subfolders, see refilter
+	sel     int            // index into shown
+	scroll  float64
+	cols    int
+	boxK    float64 // shelf box scale from fitShelf
 	// carousel layout: see carousel.go
 	carPos, carTarget float64
 	carSlot           float64 // screen distance between the front box and the next, for dragging
@@ -81,6 +93,11 @@ type app struct {
 	canvas          *ebiten.Image // offscreen target when post effects are on
 	fx              *ebiten.Shader
 	bgImg, plankImg *ebiten.Image
+	sysImgs         map[string]*ebiten.Image // systems page pictures by system; nil = theme has none
+	sounds          map[string]*audio.Player // UI blips, see sound.go
+	lastSel         selState                 // selection last frame, so moves play a blip
+	lastStatus      string                   // status message on screen, and since when (see statusLine)
+	statusAt        time.Time
 	bgCur, bgPrev   *ebiten.Image // selected game's background art, and the one fading out
 	bgFade          float64       // 0..1 progress of the cross-fade from bgPrev to bgCur
 	// video preview: see preview.go
@@ -93,7 +110,8 @@ type app struct {
 	flipT      float64
 	flipAt     time.Time // when flipID was selected
 	launchAt   time.Time
-	launchFrom hitRect // where the box was on screen when its game was started
+	launchFrom hitRect       // where the box was on screen when its game was started
+	pixBuf     *ebiten.Image // scratch for the "pixel" launch, kept between frames
 }
 
 // Run opens the window and blocks until it is closed.
@@ -108,7 +126,14 @@ func Run(lib *library.Library, cfg *config.Config, binOverride string) error {
 	}
 	a := &app{cfg: cfg, binOverride: binOverride, lib: lib, scale: 1, cols: 1, boxK: 1, lastIdx: -1,
 		fontSrc: src, fx: fx, artCh: make(chan artResult, 64), arts: map[string]*boxArt{}}
+	loadPadMappings(filepath.Dir(cfg.Path()))
+	if err := applyControls(cfg.Controls); err != nil {
+		slog.Warn("controls", "err", err)
+		a.status = err.Error()
+	}
+	a.aspect = theme.Nearest(1280, 800) // the window size set below
 	a.applyTheme()
+	a.refreshPresent()
 	a.refilter()
 	if len(lib.Games) == 0 {
 		a.status = "No games yet: press Tab to open settings and add your game folders"
@@ -133,23 +158,76 @@ func (a *app) Layout(ow, oh int) (int, int) {
 
 func (a *app) px(v float64) float64 { return v * a.scale }
 
+// statusTime is how long a message stays in the status line before the key help returns.
+const statusTime = 6 * time.Second
+
+// statusLine is the status message, or help once the message has been up for statusTime and
+// no scan, download or game is running. Caller holds a.mu.
+func (a *app) statusLine(help string) string {
+	if a.status != a.lastStatus {
+		a.lastStatus, a.statusAt = a.status, time.Now()
+	}
+	if a.status == "" || (time.Since(a.statusAt) > statusTime && !a.busy.Load() && !a.scraping.Load()) {
+		return help
+	}
+	return a.status
+}
+
 func (a *app) setStatus(s string) {
 	a.mu.Lock()
 	a.status = s
 	a.mu.Unlock()
 }
 
+// gameAt is entry gi of a.shown: a game, or past the end of lib.Games, a folder entry.
+func (a *app) gameAt(gi int) library.Game {
+	if gi < len(a.lib.Games) {
+		return a.lib.Games[gi]
+	}
+	if k := gi - len(a.lib.Games); k < len(a.folders) {
+		return a.folders[k]
+	}
+	return library.Game{} // shortcut: only between a library change and its refilter
+}
+
 func (a *app) refilter() {
-	a.shown = filter(a.lib.Games, a.query)
+	a.shown = filter(a.lib.Games, a.query, a.system, a.group, a.sort)
+	a.folders = nil
+	if a.group == "" && !flat(a.system) { // a console's subfolders come first, as entries
+		a.folders = folders(a.lib.Games, a.system)
+		var fs []int
+		for k, f := range a.folders {
+			if matches(f.Name, a.query) {
+				fs = append(fs, len(a.lib.Games)+k)
+			}
+		}
+		a.shown = append(fs, a.shown...)
+	}
 	a.sel = min(a.sel, max(len(a.shown)-1, 0))
 	clear(a.open) // indexes changed
 	a.snapCarousel()
 }
 
+// reorder refilters after a sort or favorite change, keeping the same game selected.
+func (a *app) reorder() {
+	id := ""
+	if len(a.shown) > 0 {
+		id = a.gameAt(a.shown[a.sel]).ID
+	}
+	a.refilter()
+	for i, gi := range a.shown {
+		if a.gameAt(gi).ID == id {
+			a.sel = i
+		}
+	}
+	a.snapCarousel()
+	a.ensureVisible()
+}
+
 // applyTheme loads cfg.Theme with its font and images. Errors fall back to the
 // default theme and show in the status line. Caller holds a.mu (or is Run).
 func (a *app) applyTheme() {
-	th, err := theme.Load(a.cfg.Theme, a.cfg.ThemeSearchDirs())
+	th, err := theme.Load(a.cfg.Theme, a.cfg.ThemeSearchDirs(), a.aspect)
 	if err != nil {
 		slog.Warn("theme", "name", a.cfg.Theme, "err", err)
 		a.status = err.Error()
@@ -176,6 +254,12 @@ func (a *app) applyTheme() {
 			img.Deallocate()
 		}
 	}
+	for _, img := range a.sysImgs {
+		if img != nil {
+			img.Deallocate()
+		}
+	}
+	a.sysImgs = nil
 	a.bgImg, a.plankImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank)
 	a.resetArt()
 	a.scroll = 0
@@ -199,11 +283,19 @@ func (a *app) Update() error {
 	if a.quit {
 		return ebiten.Termination
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF11) {
+	if pressed("fullscreen") {
 		ebiten.SetFullscreen(!ebiten.IsFullscreen())
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	defer a.moveSound()
+	a.watchPads()
+	if r := theme.Nearest(a.w, a.h); r != a.aspect && a.w > 0 {
+		a.aspect = r
+		if a.th.Varies {
+			a.applyTheme()
+		}
+	}
 	a.drainArt()
 	a.animate()
 	a.updatePreview()
@@ -213,6 +305,9 @@ func (a *app) Update() error {
 	if a.busy.Load() {
 		return nil // a game is starting or running; ignore input
 	}
+	if a.now.Load()%60 == 0 { // about once a second
+		a.syncLib()
+	}
 	if a.menu.open {
 		a.updateMenu()
 		return nil
@@ -221,6 +316,44 @@ func (a *app) Update() error {
 	if in.menu {
 		a.openMenu()
 		return nil
+	}
+	if pressed("rescan") {
+		a.rescan()
+	}
+	if !a.opened {
+		a.updateSystems(in)
+		return nil
+	}
+	_, _, _, _, hasPane := a.paneRect()
+	if pressed("info") ||
+		(hasPane && inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) && a.inPane(ebiten.CursorPosition())) {
+		a.detail = !a.detail && len(a.shown) > 0
+		return nil
+	}
+	if in.back && a.detail {
+		a.detail = false
+		return nil
+	}
+	if in.back && a.query == "" {
+		a.leaveLibrary()
+		return nil
+	}
+	if pressed("sort") {
+		a.sort = sorts[(slices.Index(sorts, a.sort)+1)%len(sorts)]
+		a.reorder()
+		a.status = "Sorted by " + sortNames[a.sort]
+	}
+	if pressed("favorite") {
+		a.syncLib()                                                // first, so the save can't undo a terminal scan
+		if len(a.shown) > 0 && a.shown[a.sel] < len(a.lib.Games) { // folders can't be favorites
+			g := &a.lib.Games[a.shown[a.sel]]
+			g.Favorite = !g.Favorite
+			a.status = map[bool]string{true: "Added to favorites: ", false: "Removed from favorites: "}[g.Favorite] + g.Name
+			a.reorder()
+			if err := a.lib.Save(); err != nil {
+				a.status = "Could not save the library: " + err.Error()
+			}
+		}
 	}
 
 	// Search: typing filters immediately.
@@ -270,26 +403,25 @@ func (a *app) Update() error {
 		a.ensureVisible()
 	}
 
-	a.updateMouse()
+	if !a.detail { // the item view covers the boxes, so clicks would hit hidden ones
+		a.updateMouse()
+	}
 	if in.ok {
 		a.launch()
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF2) || padPressed(ebiten.StandardGamepadButtonRightTop) {
+	if pressed("manual") {
 		a.openMedia("manual")
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF3) || padPressed(ebiten.StandardGamepadButtonCenterLeft) {
+	if pressed("video") {
 		a.openMedia("video")
 	}
-	if (inpututil.IsKeyJustPressed(ebiten.KeyF4) || padPressed(ebiten.StandardGamepadButtonRightLeft)) && a.th.Box.Flip && n > 0 {
+	if pressed("flip") && a.th.Box.Flip && n > 0 && !isFolder(a.gameAt(a.shown[a.sel])) {
 		a.flipOn = !a.flipOn
 	}
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonMiddle) && a.th.Box.Flip {
+	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonMiddle) && a.th.Box.Flip && n > 0 && !isFolder(a.gameAt(a.shown[a.sel])) {
 		if r := a.hit(ebiten.CursorPosition()); r != nil && r.i == a.sel {
 			a.flipOn = !a.flipOn
 		}
-	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyF5) {
-		a.rescan()
 	}
 	return nil
 }
@@ -299,21 +431,24 @@ func (a *app) launch() {
 	if len(a.shown) == 0 {
 		return
 	}
-	o, err := launchOpts(a.cfg)
+	if f := a.gameAt(a.shown[a.sel]); isFolder(f) {
+		a.openGroup(f.Group)
+		return
+	}
+	g := a.lib.Games[a.shown[a.sel]] // copy: Command fills GameID/Name, written back when done
+	o, err := library.Opts(a.cfg, g.Sys())
 	if err != nil {
 		a.status = err.Error() + " (set it in settings: Tab)"
 		return
 	}
 	bin, err := a.bin()
-	if err != nil && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
+	if err != nil && g.Sys() == library.ScummVM && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
 		a.status = err.Error() + " (set it in settings: Tab)"
 		return
 	}
 	if !a.busy.CompareAndSwap(false, true) {
 		return
 	}
-	idx := a.shown[a.sel]
-	g := a.lib.Games[idx] // copy: Command fills GameID/Name, written back when done
 	a.launchAt, a.launchFrom = time.Now(), hitRect{}
 	for _, r := range a.rects {
 		if r.i == a.sel {
@@ -343,6 +478,7 @@ func (a *app) launch() {
 		o.Extra, o.Progress = extra, func(n string) { a.setStatus("Preparing " + n) }
 		cmd, cleanup, err := a.lib.Command(bin, &g, o)
 		if err == nil {
+			g.LastPlayed = time.Now().Unix()
 			time.Sleep(time.Until(animEnd)) // let the box animation finish before the game window covers it
 			a.setStatus("Playing " + g.Name)
 			slog.Info("launch", "game", g.Name, "cmd", cmd.Args)
@@ -356,8 +492,10 @@ func (a *app) launch() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.playing = nil
-		if idx < len(a.lib.Games) && a.lib.Games[idx].ID == g.ID {
-			a.lib.Games[idx] = g
+		a.syncLib()                          // a terminal scan may have run while the game was played
+		if p := a.lib.Find(g.ID); p != nil { // what the launch learned; the rest may be newer on disk
+			p.LastPlayed, p.GameID, p.Name = g.LastPlayed, g.GameID, g.Name
+			a.reorder() // "recently played" order moves it up
 		}
 		if serr := a.lib.Save(); err == nil {
 			err = serr
@@ -369,10 +507,25 @@ func (a *app) launch() {
 	}()
 }
 
-// scrapeArt downloads missing art, manuals, videos and info in the background, with
-// the providers chosen in settings; boxes and the side pane update as media arrives.
+// syncLib picks up library.json changes made by another process, such as a
+// `pufflauncher scan` in a terminal, so the window never saves its old list over them.
 // Caller holds a.mu.
-func (a *app) scrapeArt() {
+func (a *app) syncLib() {
+	changed, err := a.lib.Reload()
+	if err != nil {
+		slog.Warn("reload library", "err", err)
+		return
+	}
+	if changed {
+		slog.Info("library.json changed on disk: reloaded", "games", len(a.lib.Games))
+		a.reorder()
+	}
+}
+
+// scrapeArt downloads missing art, manuals, videos and info in the background, with
+// the providers chosen in settings, for the games of system sys ("" = all); boxes and the
+// side pane update as media arrives. Caller holds a.mu.
+func (a *app) scrapeArt(sys string) {
 	providers := scrape.Providers(a.cfg.Scrapers, a.lib.CacheDir)
 	if len(providers) == 0 {
 		a.status = "Can't scrape with " + a.cfg.Scrapers.Use + ": " + scrape.NotReady(a.cfg.Scrapers, a.cfg.Scrapers.Use)
@@ -381,10 +534,15 @@ func (a *app) scrapeArt() {
 	if !a.scraping.CompareAndSwap(false, true) {
 		return
 	}
-	games := append([]library.Game(nil), a.lib.Games...)
+	var games []library.Game
+	for _, g := range a.lib.Games {
+		if sys == "" || g.Sys() == sys {
+			games = append(games, g)
+		}
+	}
 	artDirs := append([]string(nil), a.cfg.AssetDirs...)
 	want := scrape.Want(a.cfg.Scrapers)
-	a.status = "Looking for media…"
+	a.status = "Looking for missing media (" + cmp.Or(label(sys), "all systems") + ")…"
 	slog.Info("scrape started", "providers", a.cfg.Scrapers.Order, "use", a.cfg.Scrapers.Use, "want", want)
 	go func() {
 		defer a.scraping.Store(false)
@@ -397,9 +555,9 @@ func (a *app) scrapeArt() {
 					lastErr = err
 				}
 				a.status = fmt.Sprintf("Media %d/%d: %s", done, total, g.Name)
-				key := library.ArtKey(g.Name)
+				key := library.ArtKey(g)
 				for _, o := range a.lib.Games { // reload art and info for every version of this game
-					if library.ArtKey(o.Name) == key {
+					if library.ArtKey(o) == key {
 						a.dropArt(o.ID) // frees its images; they reload with the new media
 						delete(a.infos, o.ID)
 					}
@@ -415,16 +573,7 @@ func (a *app) scrapeArt() {
 
 // rescan runs Library.Scan on a copy so the UI keeps drawing. Caller holds a.mu.
 func (a *app) rescan() {
-	o, err := launchOpts(a.cfg)
-	if err != nil {
-		a.status = err.Error() + " (set it in settings: Tab)"
-		return
-	}
-	bin, err := a.bin()
-	if err != nil && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
-		a.status = err.Error() + " (set it in settings: Tab)"
-		return
-	}
+	bin, binErr := a.bin() // without ScummVM, DOS and SNES games still scan
 	if !a.busy.CompareAndSwap(false, true) {
 		return
 	}
@@ -434,7 +583,7 @@ func (a *app) rescan() {
 	a.status = "Scanning…"
 	go func() {
 		defer a.busy.Store(false)
-		err := tmp.Scan(bin, roots)
+		skipped, err := tmp.Scan(bin, roots)
 		if err == nil {
 			err = tmp.Save()
 		}
@@ -447,17 +596,16 @@ func (a *app) rescan() {
 		}
 		slog.Info("scan", "games", len(tmp.Games), "dirs", roots)
 		a.lib.Games = tmp.Games
+		a.refreshPresent()
 		a.refilter()
 		a.status = fmt.Sprintf("Found %d games", len(a.lib.Games))
+		if len(skipped) > 0 {
+			a.status += fmt.Sprintf(" · %s has no scummvm/, dos/ or snes/ folder: move its games into one", skipped[0])
+		}
+		if binErr != nil {
+			a.status += " · ScummVM not found, so only .scummvm folders were found for it"
+		}
 	}()
-}
-
-// launchOpts finds RetroArch and its ScummVM core when settings choose them.
-func launchOpts(c *config.Config) (o library.LaunchOpts, err error) {
-	if c.Runner == "retroarch" {
-		o.RetroArch, o.Core, err = scummvm.FindRetroArch(c.RetroArch, c.RetroArchCore)
-	}
-	return o, err
 }
 
 func (a *app) bin() (string, error) { return scummvm.Find(cmp.Or(a.binOverride, a.cfg.ScummVM)) }
@@ -477,16 +625,16 @@ func dim(c theme.Color, a uint8) theme.Color {
 func sourceLabel(g library.Game) string {
 	switch g.Source {
 	case library.FromTarget:
-		return "ScummVM"
-	case library.FromArchive:
-		return strings.ToUpper(strings.TrimPrefix(extOf(g.Path), "."))
+		return fav(g) + "ScummVM"
+	case library.FromArchive, library.FromROM:
+		return fav(g) + strings.ToUpper(strings.TrimPrefix(filepath.Ext(g.Path), "."))
 	}
-	return "Folder"
+	return fav(g) + "Folder"
 }
 
-func extOf(p string) string {
-	if i := strings.LastIndexByte(p, '.'); i >= 0 {
-		return p[i:]
+func fav(g library.Game) string {
+	if g.Favorite {
+		return "♥ "
 	}
 	return ""
 }

@@ -2,15 +2,32 @@
 package mount
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 )
 
 // Available reports whether squashfuse can be used.
 func Available() bool {
 	_, err := exec.LookPath("squashfuse")
 	return err == nil
+}
+
+// Cleanup unmounts and removes the mount points a pufflauncher killed mid-game left
+// behind. A mount in use (a game still running from another pufflauncher) refuses the
+// plain, non-lazy unmount, so it is left alone.
+func Cleanup() {
+	dirs, _ := filepath.Glob(filepath.Join(cmp.Or(os.Getenv("XDG_RUNTIME_DIR"), os.TempDir()), "pufflauncher-*"))
+	for _, d := range dirs {
+		for _, u := range []string{"fusermount3", "fusermount"} {
+			if exec.Command(u, "-u", d).Run() == nil {
+				break
+			}
+		}
+		os.Remove(d) // works only once it is unmounted and empty; never RemoveAll a mount point
+	}
 }
 
 // Squash mounts image on a fresh temp dir and returns it with an unmount func.

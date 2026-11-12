@@ -49,32 +49,62 @@ func firstExisting(paths []string) string {
 	return ""
 }
 
-// FindRetroArch returns the retroarch binary and its ScummVM libretro core: the overrides,
-// then PATH and the usual install locations.
+// FindRetroArch returns the retroarch binary: override, then PATH and the usual install locations.
 // shortcut: Flatpak RetroArch has no plain binary, users set a wrapper script as the path.
-func FindRetroArch(bin, core string) (string, string, error) {
+func FindRetroArch(override string) (string, error) {
+	if override != "" {
+		return override, nil
+	}
+	if p, err := exec.LookPath("retroarch"); err == nil {
+		return p, nil
+	}
+	if p := firstExisting([]string{"/Applications/RetroArch.app/Contents/MacOS/RetroArch", `C:\RetroArch-Win64\retroarch.exe`}); p != "" {
+		return p, nil
+	}
+	return "", fmt.Errorf("retroarch not found: install it or set its path")
+}
+
+// corePaths are where RetroArch installs keep the libretro core named core ("snes9x").
+func corePaths(core string) []string {
 	home, _ := os.UserHomeDir()
-	bins, cores := []string{"/Applications/RetroArch.app/Contents/MacOS/RetroArch", `C:\RetroArch-Win64\retroarch.exe`}, []string{
-		filepath.Join(home, ".config/retroarch/cores/scummvm_libretro.so"),
-		filepath.Join(home, ".var/app/org.libretro.RetroArch/config/retroarch/cores/scummvm_libretro.so"),
-		"/usr/lib/libretro/scummvm_libretro.so", "/usr/lib64/libretro/scummvm_libretro.so",
-		"/usr/lib/x86_64-linux-gnu/libretro/scummvm_libretro.so", "/usr/lib/aarch64-linux-gnu/libretro/scummvm_libretro.so",
-		filepath.Join(home, "Library/Application Support/RetroArch/cores/scummvm_libretro.dylib"),
-		filepath.Join(os.Getenv("APPDATA"), `RetroArch\cores\scummvm_libretro.dll`), `C:\RetroArch-Win64\cores\scummvm_libretro.dll`,
+	core += "_libretro"
+	return []string{
+		filepath.Join(home, ".config/retroarch/cores", core+".so"),
+		filepath.Join(home, ".var/app/org.libretro.RetroArch/config/retroarch/cores", core+".so"),
+		"/usr/lib/libretro/" + core + ".so", "/usr/lib64/libretro/" + core + ".so",
+		"/usr/lib/x86_64-linux-gnu/libretro/" + core + ".so", "/usr/lib/aarch64-linux-gnu/libretro/" + core + ".so",
+		filepath.Join(home, "Library/Application Support/RetroArch/cores", core+".dylib"),
+		filepath.Join(os.Getenv("APPDATA"), `RetroArch\cores`, core+".dll"), `C:\RetroArch-Win64\cores\` + core + ".dll",
 	}
-	if bin == "" {
-		if p, err := exec.LookPath("retroarch"); err == nil {
-			bin = p
-		} else if bin = firstExisting(bins); bin == "" {
-			return "", "", fmt.Errorf("retroarch not found: install it or set its path")
+}
+
+// InstalledCores returns the path of each of cores (names like "snes9x") that RetroArch
+// has installed, in the order given.
+func InstalledCores(cores []string) []string {
+	var out []string
+	for _, c := range cores {
+		if p := firstExisting(corePaths(c)); p != "" {
+			out = append(out, p)
 		}
 	}
-	if core == "" {
-		if core = firstExisting(cores); core == "" {
-			return "", "", fmt.Errorf("ScummVM core not found: install scummvm_libretro in RetroArch or set its path")
+	return out
+}
+
+// FindDOSBox returns the dosbox binary: override, then DOSBox Staging, DOSBox-X or
+// DOSBox on PATH, then the macOS apps.
+func FindDOSBox(override string) (string, error) {
+	if override != "" {
+		return override, nil
+	}
+	for _, n := range []string{"dosbox-staging", "dosbox-x", "dosbox"} {
+		if p, err := exec.LookPath(n); err == nil {
+			return p, nil
 		}
 	}
-	return bin, core, nil
+	if p := firstExisting([]string{"/Applications/DOSBox Staging.app/Contents/MacOS/dosbox", "/Applications/dosbox.app/Contents/MacOS/DOSBox"}); p != "" {
+		return p, nil
+	}
+	return "", fmt.Errorf("dosbox not found: install DOSBox Staging or set its path")
 }
 
 // RetroArchCommand runs content with the ScummVM libretro core. content is any file in a
@@ -132,13 +162,15 @@ func Detect(bin, dir string, recursive bool) ([]Match, error) {
 	}
 	// scummvm exits non-zero when nothing is found, so only the output matters.
 	out, _ := exec.Command(bin, args...).Output()
-	return Best(parseDetect(string(out))), nil
+	return Best(parseDetect(string(out), dir)), nil
 }
 
 // Columns are padded with 2+ spaces; ids have no spaces but descriptions and paths can.
 var detectRow = regexp.MustCompile(`^(\S+:\S+)\s{2,}(.+?)\s{2,}(\S.*)$`)
 
-func parseDetect(out string) []Match {
+// parseDetect reads `scummvm --detect --path=dir` output. A description as wide as its
+// column leaves one space before the path, so paths are found by dir, which they start with.
+func parseDetect(out, dir string) []Match {
 	var ms []Match
 	inTable := false
 	sc := bufio.NewScanner(strings.NewReader(out))
@@ -151,7 +183,10 @@ func parseDetect(out string) []Match {
 		if !inTable {
 			continue
 		}
-		if m := detectRow.FindStringSubmatch(line); m != nil {
+		id, rest, _ := strings.Cut(line, " ")
+		if i := strings.Index(rest, " "+dir); dir != "" && strings.Contains(id, ":") && i >= 0 {
+			ms = append(ms, Match{GameID: id, Description: strings.TrimSpace(rest[:i]), Path: rest[i+1:]})
+		} else if m := detectRow.FindStringSubmatch(line); m != nil {
 			ms = append(ms, Match{GameID: m[1], Description: m[2], Path: m[3]})
 		}
 	}

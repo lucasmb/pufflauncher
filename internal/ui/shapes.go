@@ -36,6 +36,13 @@ func strokeRound(dst *ebiten.Image, x, y, w, h, r, width float64, c theme.Color)
 	vector.StrokePath(dst, roundRect(x, y, w, h, r), &vector.StrokeOptions{Width: float32(width)}, pathOpts(c))
 }
 
+// drawFolder draws a folder icon filling w × h at (x, y): a tab, then the body in front.
+func drawFolder(dst *ebiten.Image, x, y, w, h float64, c theme.Color) {
+	r := h * 0.08
+	fillRound(dst, x, y, w*0.42, h*0.3, r, dim(c, 0xb0))
+	fillRound(dst, x, y+h*0.14, w, h*0.86, r, c)
+}
+
 // stars draws five stars of size s from (x, y), filled up to frac (0..1); returns their width.
 func stars(dst *ebiten.Image, x, y, s, frac float64, on, off theme.Color) float64 {
 	var p vector.Path

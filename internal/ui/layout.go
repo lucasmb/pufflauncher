@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"image"
 	"math"
 	"strconv"
 	"strings"
@@ -22,15 +23,18 @@ type hitRect struct {
 
 func (a *app) shelf() bool { return a.th.Layout != theme.Grid }
 
+// captionScale enlarges the theme's caption_size for the selected game's name, so it stands out.
+const captionScale = 1.6
+
 // Geometry, all in device pixels.
 func (a *app) gridTop() float64 { return a.px(a.th.Pad*2 + a.th.FontSize*1.6) }
 func (a *app) gridBottom() float64 {
 	b := a.statusTop()
-	if _, y, _, _, ok := a.paneRect(); ok && a.th.Pane.Position == theme.PaneBottom {
+	if _, y, _, _, ok := a.sidePane(); ok && a.th.Pane.Position == theme.PaneBottom {
 		b = y - a.px(a.th.Pad)/2
 	}
 	if a.shelf() {
-		b -= a.px(a.th.Caption*1.4 + a.th.SmallSize*1.6) // caption with the selected game's name
+		b -= a.px(a.th.Caption*captionScale*1.6 + a.th.SmallSize*1.6) // caption with the selected game's name, on its plate
 	}
 	return b
 }
@@ -68,7 +72,7 @@ func (a *app) fitShelf() {
 	if !a.shelf() || a.carousel() {
 		return
 	}
-	n, view := max(len(a.lib.Games), 1), a.gridBottom()-a.gridTop()
+	n, view := max(a.libTotal(), 1), a.gridBottom()-a.gridTop()
 	for i := 21; i <= 40; i++ { // 1.05× to 2× in 5% steps
 		prev := a.boxK
 		a.boxK = float64(i) / 20
@@ -156,13 +160,13 @@ func (a *app) animate() {
 	}
 	id := ""
 	if len(a.shown) > 0 {
-		id = a.lib.Games[a.shown[a.sel]].ID
+		id = a.gameAt(a.shown[a.sel]).ID
 	}
 	if id != a.flipID { // a new box comes up front side first
 		a.flipID, a.flipOn, a.flipT, a.flipAt = id, false, 0, time.Now()
 	}
 	if id != "" && time.Since(a.flipAt) > 300*time.Millisecond { // settled on it: get its back and disc ready
-		a.loadExtras(a.lib.Games[a.shown[a.sel]])
+		a.loadExtras(a.gameAt(a.shown[a.sel]))
 	}
 	target := 0.0
 	if a.flipOn {
@@ -201,7 +205,11 @@ func (a *app) Draw(screen *ebiten.Image) {
 	th := a.th
 	a.font.Size, a.small.Size = a.px(th.FontSize), a.px(th.SmallSize)
 	a.countFace.Size = a.px(cmp.Or(th.Count.Size, th.SmallSize))
-	a.titleFace.Size, a.paneFace.Size, a.captionFace.Size = a.px(th.Pane.TitleSz), a.px(th.Pane.TextSz), a.px(th.Caption)
+	k := 1.0
+	if a.detail {
+		k = 1.25 // the item view has room for bigger text
+	}
+	a.titleFace.Size, a.paneFace.Size, a.captionFace.Size = a.px(th.Pane.TitleSz*k), a.px(th.Pane.TextSz*k), a.px(th.Caption*captionScale)
 	a.fitShelf()
 	a.cols = a.computeCols()
 
@@ -219,15 +227,21 @@ func (a *app) Draw(screen *ebiten.Image) {
 
 	a.drawBackground(canvas)
 	a.rects = a.rects[:0]
-	if a.carousel() {
+	switch {
+	case !a.opened:
+		a.drawSystems(canvas)
+	case a.detail: // the pane, drawn below, fills the window
+	case a.carousel():
 		a.drawCarousel(canvas)
-	} else if a.shelf() {
+	case a.shelf():
 		a.drawShelves(canvas)
-	} else {
+	default:
 		a.drawGrid(canvas)
 	}
-	a.drawChrome(canvas)
-	a.drawPane(canvas)
+	if a.opened {
+		a.drawChrome(canvas)
+		a.drawPane(canvas)
+	}
 	if a.playing != nil {
 		a.drawLaunch(canvas, *a.playing)
 	}
@@ -254,7 +268,7 @@ func (a *app) drawBackground(dst *ebiten.Image) {
 		dst.Fill(th.Bg)
 	}
 	if len(bg.GameArt) > 0 && len(a.shown) > 0 {
-		if img := a.artFor(a.lib.Games[a.shown[a.sel]]).bg; img != a.bgCur {
+		if img := a.artFor(a.gameAt(a.shown[a.sel])).bg; img != a.bgCur {
 			a.bgPrev, a.bgCur, a.bgFade = a.bgCur, img, 0 // cross-fade to the new game's art
 		}
 	}
@@ -310,12 +324,12 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 	vector.FillRect(dst, float32(pad), float32(pad), float32(float64(a.w)-2*pad), float32(a.px(th.FontSize*1.6)), th.Panel, false)
 	q, col := a.query, th.Text
 	if q == "" {
-		q, col = "Type to search…", th.Dim
+		q, col = strings.TrimSuffix(a.sysInfo(a.system).Label+" › "+a.group, " › ")+" · sorted by "+sortNames[a.sort]+" · type to search…", th.Dim
 	} else if (time.Now().UnixMilli()/500)%2 == 0 {
 		q += "|"
 	}
 	a.drawText(dst, q, a.font, pad+a.px(10), pad+a.px(th.FontSize*0.3), col)
-	count := strings.NewReplacer("{shown}", strconv.Itoa(len(a.shown)), "{total}", strconv.Itoa(len(a.lib.Games))).Replace(th.Count.Format)
+	count := strings.NewReplacer("{shown}", strconv.Itoa(a.shownGames()), "{total}", strconv.Itoa(a.libTotal())).Replace(th.Count.Format)
 	cw, ch := measure(count, a.countFace)
 	countCol, where := cmp.Or(th.CountCol, th.Dim), th.Count.Position
 	if where == "caption" && !a.shelf() {
@@ -325,31 +339,40 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 		a.drawText(dst, count, a.countFace, float64(a.w)-pad-a.px(10)-cw, pad+(a.px(th.FontSize*1.6)-ch)/2, countCol)
 	}
 
-	if a.shelf() && len(a.shown) > 0 {
-		g := a.lib.Games[a.shown[a.sel]]
-		y := a.gridBottom() + a.px(th.Caption*0.15)
+	if a.shelf() && !a.detail && len(a.shown) > 0 {
+		g := a.gameAt(a.shown[a.sel])
+		capSz := th.Caption * captionScale
+		y := a.gridBottom() + a.px(capSz*0.3)
 		x0, x1 := a.content()
-		name := wrap(g.Name, a.captionFace, x1-x0-2*pad, 1)
+		name := wrap(g.Name, a.captionFace, x1-x0-4*pad, 1)
 		if len(name) > 0 {
-			nw, _ := measure(name[0], a.captionFace)
-			a.drawText(dst, name[0], a.captionFace, x0+(x1-x0-nw)/2+a.px(1), y+a.px(2), dim(black, 0xa0)) // shadow
-			a.drawText(dst, name[0], a.captionFace, x0+(x1-x0-nw)/2, y, th.Text)
+			nw, nh := measure(name[0], a.captionFace)
+			nx := x0 + (x1-x0-nw)/2
+			// a dark plate and an outline keep the name readable on any background image
+			px, py := a.px(capSz*0.7), a.px(capSz*0.18)
+			fillRound(dst, nx-px, y-py, nw+2*px, nh+2*py, (nh+2*py)/2, dim(black, 0xd0))
+			strokeRound(dst, nx-px, y-py, nw+2*px, nh+2*py, (nh+2*py)/2, a.px(1.5), dim(th.Accent, 0xb0))
+			o := a.px(1.5)
+			for _, d := range [][2]float64{{-o, 0}, {o, 0}, {0, -o}, {0, o}, {o, 2 * o}} {
+				a.drawText(dst, name[0], a.captionFace, nx+d[0], y+d[1], dim(black, 0xe0))
+			}
+			a.drawText(dst, name[0], a.captionFace, nx, y, th.Text)
+			a.drawText(dst, name[0], a.captionFace, nx+a.px(0.9), y, th.Text) // a second pass a hair right: bolder
 		}
 		lw, _ := measure(sourceLabel(g), a.small)
-		a.drawText(dst, sourceLabel(g), a.small, x0+(x1-x0-lw)/2, y+a.px(th.Caption*1.35), th.Accent)
+		a.drawText(dst, sourceLabel(g), a.small, x0+(x1-x0-lw)/2, y+a.px(capSz*1.35), th.Accent)
 		if where == "caption" {
 			a.drawText(dst, count, a.countFace, x1-pad-cw, y, countCol)
 		}
 	}
 
-	st := a.status
 	flip := ""
 	if th.Box.Flip {
-		flip = "F4/X/middle-click: flip box   "
+		flip = hint("flip") + "/middle-click: flip box   "
 	}
-	if st == "" {
-		st = "Enter/double-click: play   Arrows/wheel: move   Esc: clear search   " + flip + "Tab/right-click: settings   F2: manual   F3: video   F5: rescan   F11: fullscreen"
-	}
+	st := a.statusLine(hint("ok") + "/double-click: play   Arrows/wheel: move   " + hint("back") + ": clear search / back   " + flip +
+		hint("info") + "/click info: full info   " + hint("sort") + ": sort   " + hint("favorite") + ": favorite   " + hint("menu") + "/right-click: settings   " +
+		hint("manual") + ": manual   " + hint("video") + ": video   " + hint("rescan") + ": rescan folders   " + hint("fullscreen") + ": fullscreen")
 	stY, stW := float64(a.h)-a.px(th.SmallSize*1.7), float64(a.w)-2*pad
 	if where == "status" {
 		a.drawText(dst, count, a.countFace, float64(a.w)-pad-cw, stY+a.px(th.SmallSize)*1.2-ch, countCol) // bottom-aligned with the status text
@@ -375,7 +398,7 @@ func (a *app) drawGrid(dst *ebiten.Image) {
 			continue
 		}
 		a.rects = append(a.rects, hitRect{i: i, x: x, y: y, w: tw, h: tht})
-		g := a.lib.Games[gi]
+		g := a.gameAt(gi)
 		bg := th.Tile
 		if i == a.sel {
 			bg = th.TileSel
@@ -389,6 +412,10 @@ func (a *app) drawGrid(dst *ebiten.Image) {
 			a.drawText(clip, line, a.font, x+a.px(10), y+a.px(12)+float64(li)*lineH, th.Text)
 		}
 		a.drawText(clip, sourceLabel(g), a.small, x+a.px(10), y+tht-a.px(th.SmallSize*1.8), th.Dim)
+		if isFolder(g) {
+			fs := a.px(th.SmallSize * 1.6)
+			drawFolder(clip, x+tw-a.px(10)-fs*1.25, y+tht-a.px(10)-fs, fs*1.25, fs, th.Accent)
+		}
 	}
 }
 
@@ -437,7 +464,7 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 			}
 		}
 		for _, p := range items {
-			g := a.lib.Games[a.shown[p.i]]
+			g := a.gameAt(a.shown[p.i])
 			if th.Layout == theme.Spines {
 				sc := 1 + (th.Box.Zoom-1)*p.t
 				ws := sw * math.Cos(p.theta) * sc
@@ -539,6 +566,10 @@ func (a *app) drawLaunch(dst *ebiten.Image, g library.Game) {
 	if th.Box.Launch != "none" && th.Box.LaunchTime > 0 {
 		t = math.Min(time.Since(a.launchAt).Seconds()/th.Box.LaunchTime, 1)
 	}
+	if th.Box.Launch == "pixel" { // choppy, at 12 frames a second like old sprite animation
+		f := 12 * th.Box.LaunchTime
+		t = math.Floor(t*f) / math.Max(f, 1)
+	}
 	phase := func(from, to float64) float64 { return ease(math.Min(math.Max((t-from)/(to-from), 0), 1)) }
 	vector.FillRect(dst, 0, 0, float32(a.w), float32(a.h), dim(th.Bg, uint8(0xf0*phase(0, 0.25))), false)
 
@@ -552,7 +583,7 @@ func (a *app) drawLaunch(dst *ebiten.Image, g library.Game) {
 		y = float64(a.h) * 0.24 // room above for the drive
 	}
 	fly := phase(0, 0.3)
-	if th.Box.Launch == "zoom" {
+	if th.Box.Launch == "zoom" || th.Box.Launch == "pixel" {
 		fly = phase(0, 0.8)
 	}
 	if f := a.launchFrom; f.w > 0 && th.Box.Launch != "none" { // from the box's place on the shelf
@@ -560,10 +591,13 @@ func (a *app) drawLaunch(dst *ebiten.Image, g library.Game) {
 		w, h = f.w+(w-f.w)*fly, f.h+(h-f.h)*fly
 	}
 	vector.FillRect(dst, float32(x+a.px(10)), float32(y+a.px(14)), float32(w), float32(h), dim(black, uint8(0x70*fly)), false) // drop shadow
-	if th.Box.Launch != "open" {
-		drawFace(dst, cover, x, y, w, h, 1)
-	} else {
+	switch th.Box.Launch {
+	case "pixel":
+		a.drawPixelated(dst, cover, x, y, w, h, t)
+	case "open":
 		a.drawInsert(dst, g, cover, x, y, w, h, phase, t)
+	default:
+		drawFace(dst, cover, x, y, w, h, 1)
 	}
 	line := y + h*1.1 + a.px(th.Caption*0.8) // below the box, and its door swung towards the viewer
 	name := wrap(g.Name, a.captionFace, float64(a.w)-a.px(th.Pad*4), 1)
@@ -574,6 +608,42 @@ func (a *app) drawLaunch(dst *ebiten.Image, g library.Game) {
 	st := a.status
 	sw, _ := measure(st, a.small)
 	a.drawText(dst, st, a.small, (float64(a.w)-sw)/2, line+a.px(th.Caption*1.6), th.Accent)
+}
+
+// drawPixelated is the "pixel" launch: on its way to the middle the box breaks up into ever
+// bigger pixels, like an 8-bit sprite, then snaps back sharp; a block bar fills below it.
+func (a *app) drawPixelated(dst, cover *ebiten.Image, x, y, w, h, t float64) {
+	cb := cover.Bounds()
+	if a.pixBuf == nil || a.pixBuf.Bounds().Size() != cb.Size() { // reused: a new image every frame leaks GPU memory
+		if a.pixBuf != nil {
+			a.pixBuf.Deallocate()
+		}
+		a.pixBuf = ebiten.NewImage(cb.Dx(), cb.Dy())
+	}
+	// block size in screen pixels: 1, up to an eighth of the box at t=0.6, back to 1
+	blk := math.Max(1, w/8*math.Sin(math.Pi*math.Min(t/0.9, 1)))
+	sw, sh := math.Max(1, math.Ceil(w/blk)), math.Max(1, math.Ceil(h/blk))
+	a.pixBuf.Clear()
+	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	op.GeoM.Scale(sw/float64(cb.Dx()), sh/float64(cb.Dy()))
+	a.pixBuf.DrawImage(cover, op)
+	small := a.pixBuf.SubImage(image.Rect(0, 0, int(sw), int(sh))).(*ebiten.Image)
+	op = &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+	op.GeoM.Scale(w/sw, h/sh)
+	op.GeoM.Translate(x, y)
+	dst.DrawImage(small, op)
+
+	// loading bar of 10 blocks under the box
+	const n = 10
+	bs := a.px(10)
+	bx, by := x+(w-n*bs*1.4)/2, y+h+a.px(8)
+	for i := range n {
+		c := dim(a.th.Dim, 0x60)
+		if float64(i) < t*n {
+			c = a.th.Accent
+		}
+		vector.FillRect(dst, float32(bx+float64(i)*bs*1.4), float32(by), float32(bs), float32(bs), c, false)
+	}
 }
 
 // drawInsert is the "open" launch: the case at (x, y, w×h) swings open, then its CD, floppy or

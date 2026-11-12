@@ -11,7 +11,7 @@ Ideas, not commitments. Each one notes what it would touch in the current code.
 - **Per-game settings in the UI.** Extra ScummVM args (`--aspect-ratio`, a renderer), a custom name, and
   hiding a game. The fields already exist in the `Game` model, so only menu rows are needed.
 - **Sorting and grouping.** By name, recently played, or engine. Needs a `LastPlayed` field and a launch counter.
-- **Theme extras.** Custom fonts, a background music loop, and sound effects on move and launch. Ebitengine's
+- **Theme extras.** A background music loop, and sound effects on move and launch. Ebitengine's
   audio package is already a dependency. A Lua hook for animated themes could come later.
 - **Packaging.** CI already builds, tests and releases on Linux, macOS and Windows. Still to do: package the
   Linux build as an AppImage and the macOS build as a signed `.app`, and smoke test the UI on the runners.

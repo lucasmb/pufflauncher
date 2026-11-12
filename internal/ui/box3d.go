@@ -61,36 +61,53 @@ func solidFaces(s skin, ctr, ex, ey, in v3, w, h, depth float64, eye v3, bright 
 	tl, tr := ctr.sub(hx).sub(hy), ctr.add(hx).sub(hy)
 	bl, br := ctr.sub(hx).add(hy), ctr.add(hx).add(hy)
 	sees := func(normal, p v3) bool { return normal.dot(eye.sub(p)) > 0 }
+	// lit shades a face by how much it turns to a light above-left of the viewer, so a box
+	// darkens and brightens as it turns instead of looking like flat cards
+	lit := func(normal v3) float32 {
+		return bright * float32(min(1, (0.42+0.58*max(0, normal.dot(light)))/litRest))
+	}
 	var fs []face
 	if sees(ex.mul(-1), tl) {
-		fs = append(fs, s.spine.on(tl.add(d), tl, bl.add(d), bl, bright*0.62))
+		fs = append(fs, s.spine.on(tl.add(d), tl, bl.add(d), bl, lit(ex.mul(-1))))
 	}
 	if sees(ex, tr) {
-		fs = append(fs, s.spine.on(tr, tr.add(d), br, br.add(d), bright*0.62))
+		fs = append(fs, s.spine.on(tr, tr.add(d), br, br.add(d), lit(ex)))
 	}
 	edge := (s.front.v1 - s.front.v0) * 0.03 // the front's top / bottom rows, stretched over the lids
 	if sees(ey.mul(-1), tl) {
 		top := s.front
 		top.v1 = top.v0 + edge
-		fs = append(fs, top.on(tl.add(d), tr.add(d), tl, tr, bright*0.78))
+		fs = append(fs, top.on(tl.add(d), tr.add(d), tl, tr, lit(ey.mul(-1))))
 	}
 	if sees(ey, bl) {
 		bot := s.front
 		bot.v0 = bot.v1 - edge
-		fs = append(fs, bot.on(bl, br, bl.add(d), br.add(d), bright*0.5))
+		fs = append(fs, bot.on(bl, br, bl.add(d), br.add(d), lit(ey)))
 	}
 	if sees(in, tl.add(d)) { // from behind: left and right swap so the back reads right
-		return append(fs, s.back.on(tr.add(d), tl.add(d), br.add(d), bl.add(d), bright))
+		return append(fs, s.back.on(tr.add(d), tl.add(d), br.add(d), bl.add(d), lit(in)))
 	}
-	return append(fs, s.front.on(tl, tr, bl, br, bright))
+	return append(fs, s.front.on(tl, tr, bl, br, lit(in.mul(-1))))
 }
 
+// light is the direction towards the light: up, left and towards the viewer (unit length).
+var light = func() v3 { l := v3{-0.35, -0.45, -1}; return l.mul(1 / math.Sqrt(l.dot(l))) }()
+
+// litRest is a front face's light at rest: dividing by it keeps resting boxes at full brightness.
+var litRest = 0.42 + 0.58*v3{0, 0, -1}.dot(light)
+
 // turn rotates a box's axes by the selected box's flip, about its middle; ctr is the middle
-// of its front before and after. Reports whether the back now faces the viewer.
-func (a *app) turn(ctr, ex, in *v3, depth float64) bool {
-	fs, fc := math.Sincos(ease(a.flipT) * math.Pi)
+// of its front before and after, size its longest side. Mid-turn it comes towards the viewer
+// and leans back a little, like a box taken off a shelf. Reports whether the back faces the viewer.
+func (a *app) turn(ctr, ex, ey, in *v3, depth, size float64) bool {
+	e := ease(a.flipT)
+	fs, fc := math.Sincos(e * math.Pi)
 	mid := ctr.add(in.mul(depth / 2))
 	*ex, *in = ex.mul(fc).add(in.mul(fs)), in.mul(fc).sub(ex.mul(fs))
+	lift := math.Sin(e * math.Pi)
+	ts, tc := math.Sincos(0.22 * lift)
+	*ey, *in = ey.mul(tc).add(in.mul(ts)), in.mul(tc).sub(ey.mul(ts))
+	mid.z -= size * 0.3 * lift
 	*ctr = mid.sub(in.mul(depth / 2))
 	return fc < 0
 }
@@ -100,7 +117,7 @@ func (a *app) drawTurning(dst *ebiten.Image, g library.Game, x, y, w, h float64,
 	sk, ratio := a.skinFor(g, true)
 	ctr, ex, ey, in := v3{x + w/2, y + h/2, 0}, v3{1, 0, 0}, v3{0, 1, 0}, v3{0, 0, 1}
 	depth := w * ratio
-	a.turn(&ctr, &ex, &in, depth)
+	a.turn(&ctr, &ex, &ey, &in, depth, max(w, h))
 	c := cam{vx: x + w/2, vy: y + h/2, dist: w * 4}
 	for _, f := range solidFaces(sk, ctr, ex, ey, in, w, h, depth, c.pos(), bright) {
 		drawQuad(dst, c, f, nil)

@@ -72,7 +72,7 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheD
 	var needs []Need
 	queued := map[string]bool{} // art keys: other versions of a game share its media
 	for _, g := range games {
-		if queued[library.ArtKey(g.Name)] {
+		if queued[library.ArtKey(g)] || g.Missing {
 			continue
 		}
 		c, s := art.Find(g, dirs)
@@ -93,7 +93,7 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, cacheD
 			Extras: extras,
 		}.and(want).and(can)
 		if n.any() {
-			queued[library.ArtKey(g.Name)] = true
+			queued[library.ArtKey(g)] = true
 			todo = append(todo, g)
 			needs = append(needs, n)
 		}

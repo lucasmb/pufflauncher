@@ -65,8 +65,6 @@ func xorLD(b []byte) []byte {
 	return b
 }
 
-const scummvmSystem = 123 // ScreenScraper's system id for ScummVM
-
 // NewScreenScraper uses the built-in developer ID and the user's account (may be empty).
 func NewScreenScraper(user, pass string) *ScreenScraper {
 	id, pw := devCreds()
@@ -151,9 +149,13 @@ func pickText(ts []ssText, byRegion bool, prefs []string) string {
 }
 
 func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error) {
+	sys := library.SystemOf(g.Sys()).SSID
+	if sys == 0 {
+		return Result{}, ErrNotFound // a system ScreenScraper doesn't have
+	}
 	q := url.Values{
 		"devid": {s.DevID}, "devpassword": {s.DevPassword}, "softname": {"pufflauncher"},
-		"output": {"json"}, "systemeid": {strconv.Itoa(scummvmSystem)},
+		"output": {"json"}, "systemeid": {strconv.Itoa(sys)},
 		"romtype": {"rom"}, "romnom": {library.Title(g.Name)},
 	}
 	if s.User != "" {

@@ -8,11 +8,11 @@ import (
 )
 
 func TestFitShelf(t *testing.T) {
-	th, err := theme.Load("retro-shelf", nil)
+	th, err := theme.Load("retro-shelf", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{}}
+	a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{}, system: library.ScummVM, opened: true}
 	for _, c := range []struct {
 		games int
 		grow  bool

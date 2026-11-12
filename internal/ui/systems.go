@@ -1,0 +1,366 @@
+package ui
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
+	"github.com/hajimehoshi/ebiten/v2/vector"
+
+	"github.com/lucasmb/pufflauncher/internal/art"
+	"github.com/lucasmb/pufflauncher/internal/library"
+	"github.com/lucasmb/pufflauncher/internal/theme"
+)
+
+// label names system sys in the UI.
+func label(sys string) string { return library.SystemOf(sys).Label }
+
+// refreshPresent finds the systems to list: those with a folder in a game dir, plus
+// ScummVM when it has scummvm.ini targets. Done on start, after scans and when settings
+// close, never per frame. Caller holds a.mu (or is Run).
+func (a *app) refreshPresent() {
+	a.present = library.Present(a.cfg.GameDirs)
+	if !slices.Contains(a.present, library.ScummVM) && slices.ContainsFunc(a.lib.Games, func(g library.Game) bool {
+		return g.Source == library.FromTarget && !g.Missing
+	}) {
+		a.present = append([]string{library.ScummVM}, a.present...)
+	}
+}
+
+// pick is one entry of the systems page.
+type pick struct {
+	label  string
+	count  int
+	system string
+}
+
+// picks lists the systems page's entries, with their games counts.
+func (a *app) picks() []pick {
+	counts := map[string]int{}
+	for _, g := range a.lib.Games {
+		if !g.Missing {
+			counts[g.Sys()]++
+		}
+	}
+	var ps []pick
+	for _, s := range a.present {
+		ps = append(ps, pick{a.sysInfo(s).Label, counts[s], s})
+	}
+	return ps
+}
+
+// sysInfo is system sys's label, maker, year and description: built in, then the theme's [systems.info].
+func (a *app) sysInfo(sys string) theme.SysInfo {
+	s, o := library.SystemOf(sys), a.th.Systems.Info[sys]
+	return theme.SysInfo{Label: cmp.Or(o.Label, s.Label), Maker: cmp.Or(o.Maker, s.Maker), Year: cmp.Or(o.Year, s.Year), Description: o.Description}
+}
+
+// sysLayout is the systems page's layout.
+func (a *app) sysLayout() string { return a.th.Systems.Layout }
+
+// sysShows reports whether the theme's systems page shows part s (theme.SysShow).
+func (a *app) sysShows(s string) bool { return slices.Contains(a.th.Systems.Show, s) }
+
+// sysArea is the band the pick page's entries scroll in, between the title and the description.
+func (a *app) sysArea() (top, bottom float64) {
+	top = a.px(a.th.Pad + a.th.FontSize*3)
+	bottom = a.statusTop() - a.px(a.th.Pad)
+	if a.sysShows("description") {
+		bottom -= a.px(a.th.FontSize * 1.4 * 3)
+	}
+	return top, max(bottom, top+a.px(a.th.FontSize*3))
+}
+
+// sysCols is how many entries of n sit in a row of the pick page.
+func (a *app) sysCols(n int) int {
+	switch a.sysLayout() {
+	case "grid":
+		cw, g := a.px(a.th.Systems.ItemW), a.px(a.th.Systems.Gap)
+		return max(1, min(n, int((float64(a.w)-2*a.px(a.th.Pad)+g)/(cw+g))))
+	case "strip":
+		return max(n, 1)
+	}
+	return 1
+}
+
+// sysItem is where entry i of n on the pick page is drawn. Drawing and mouse hits both use
+// it; lists and grids scroll so the selected entry stays in view, strips centre on it.
+func (a *app) sysItem(i, n int) (x, y, w, h float64) {
+	th := a.th.Systems
+	top, bottom := a.sysArea()
+	view := bottom - top
+	// follow keeps the selected row in view: pick-page scrolling needs no state of its own
+	follow := func(rowH float64, rows, selRow int) float64 {
+		total := float64(rows) * rowH
+		if total <= view {
+			return top + (view-total)/2
+		}
+		return top - min(max(float64(selRow)*rowH+rowH/2-view/2, 0), total-view)
+	}
+	switch a.sysLayout() {
+	case "grid":
+		w, h = a.px(th.ItemW), a.px(th.ItemH)
+		g, cols := a.px(th.Gap), a.sysCols(n)
+		x0 := (float64(a.w) - float64(cols)*(w+g) + g) / 2
+		y0 := follow(h+g, (n+cols-1)/cols, a.sysSel/cols)
+		return x0 + float64(i%cols)*(w+g), y0 + float64(i/cols)*(h+g), w, h
+	case "strip":
+		w, h = a.px(th.ItemW), a.px(th.ItemH)
+		return (float64(a.w)-w)/2 + float64(i-a.sysSel)*(w+a.px(th.Gap)), top + (view-h)/2, w, h
+	}
+	h = a.px(a.th.FontSize * 2.6)
+	w = math.Min(float64(a.w)-2*a.px(a.th.Pad), a.px(560))
+	return (float64(a.w) - w) / 2, follow(h, n, a.sysSel) + float64(i)*h, w, h
+}
+
+// openGroup shows the library of a.system's group. Caller holds a.mu.
+func (a *app) openGroup(group string) {
+	a.group, a.opened, a.sel, a.scroll, a.query, a.detail = group, true, 0, 0, "", false
+	a.refilter()
+}
+
+// leaveLibrary goes back from a folder to its system's library, onto that folder, or from a
+// system's library to the systems page. Caller holds a.mu.
+func (a *app) leaveLibrary() {
+	a.flipOn, a.detail = false, false
+	if from := a.group; from != "" {
+		a.group, a.query, a.scroll = "", "", 0
+		a.refilter()
+		a.sel = max(slices.IndexFunc(a.shown, func(gi int) bool { return a.gameAt(gi).ID == "folder:"+a.system+"/"+from }), 0)
+		a.snapCarousel()
+		a.ensureVisible()
+		return
+	}
+	a.opened = false
+	a.system, a.sysSel = "", max(slices.Index(a.present, a.system), 0)
+	a.refilter()
+}
+
+// updateSystems handles input on the pick page: Enter or a click opens the row, Esc goes
+// from a group page back to the systems. Caller holds a.mu.
+func (a *app) updateSystems(in nav) {
+	ps := a.picks()
+	n := len(ps)
+	if n == 0 { // no system folders yet: only settings make sense
+		if in.back || in.ok || inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+			a.openMenu()
+		}
+		return
+	}
+	a.sysSel = min(a.sysSel, n-1)
+	_, wy := a.wheelSteps()
+	switch {
+	case a.sysLayout() == "grid" && (in.up || in.down || in.left || in.right):
+		a.sysSel = move(a.sysSel, n, a.sysCols(n), b2i(in.right)-b2i(in.left), b2i(in.down)-b2i(in.up))
+	case in.up || in.left || wy < 0:
+		a.sysSel = (a.sysSel + n - 1) % n
+	case in.down || in.right || wy > 0:
+		a.sysSel = (a.sysSel + 1) % n
+	}
+	moved := a.cursorMoved()
+	top, bottom := a.sysArea()
+	_, last, _, lastH := a.sysItem(n-1, n)
+	cx, cy := ebiten.CursorPosition()
+	hover := -1
+	for i := range ps {
+		x, y, w, h := a.sysItem(i, n)
+		if fx, fy := float64(cx), float64(cy); fx >= x && fx < x+w && fy >= y && fy < y+h {
+			hover = i
+		}
+	}
+	// hover selects only when nothing scrolls: a scrolling page would move another entry under the cursor
+	if _, y0, _, _ := a.sysItem(0, n); hover >= 0 && moved && a.sysLayout() != "strip" && y0 >= top-1 && last+lastH <= bottom+1 {
+		a.sysSel = hover
+	}
+	click := hover >= 0 && inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft)
+	if click {
+		a.sysSel = hover
+	}
+	switch {
+	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight):
+		a.openMenu()
+	case in.ok || click:
+		a.system = ps[a.sysSel].system
+		a.openGroup("")
+	}
+}
+
+// shownGames is how many of the entries shown are games, not folders.
+func (a *app) shownGames() int {
+	return len(a.shown) - len(slices.DeleteFunc(slices.Clone(a.shown), func(gi int) bool { return gi < len(a.lib.Games) }))
+}
+
+// libTotal is how many games the library being browsed has.
+func (a *app) libTotal() int {
+	n := 0
+	for _, g := range a.lib.Games {
+		if inGroup(g, a.system, a.group) {
+			n++
+		}
+	}
+	return n
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (a *app) drawSystems(dst *ebiten.Image) {
+	th := a.th
+	ps := a.picks()
+	title := "Choose a system"
+	if len(ps) == 0 {
+		title = "No system folders found"
+	}
+	tw, _ := measure(title, a.font)
+	a.drawText(dst, title, a.font, (float64(a.w)-tw)/2, a.px(th.Pad+th.FontSize*0.8), th.Accent)
+	clock := time.Now().Format("Mon 2 Jan   15:04")
+	cw, _ := measure(clock, a.font)
+	a.drawText(dst, clock, a.font, float64(a.w)-a.px(th.Pad)-cw, a.px(th.Pad+th.FontSize*0.8), th.Text)
+	layout := a.sysLayout()
+	for i, p := range ps {
+		x, y, w, h := a.sysItem(i, len(ps))
+		if x+w < 0 || x > float64(a.w) || y+h < 0 || y > float64(a.h) {
+			continue
+		}
+		sel := i == a.sysSel
+		// meta is the dim line: maker, year and games count, in the theme's order
+		var meta []string
+		for _, s := range th.Systems.Show {
+			inf := a.sysInfo(p.system)
+			switch {
+			case s == "count":
+				meta = append(meta, fmt.Sprintf("%d games", p.count))
+			case s == "maker" && inf.Maker != "":
+				meta = append(meta, inf.Maker)
+			case s == "year" && inf.Year > 0:
+				meta = append(meta, fmt.Sprint(inf.Year))
+			}
+		}
+		var img *ebiten.Image
+		if a.sysShows("image") {
+			img = a.sysImage(p.system)
+		}
+		lbl := p.label
+		if !a.sysShows("label") && img != nil {
+			lbl = ""
+		}
+		if layout == "list" {
+			h -= a.px(6)
+			bg := th.Panel
+			if sel {
+				bg = th.TileSel
+			}
+			vector.FillRect(dst, float32(x), float32(y), float32(w), float32(h), bg, false)
+			if sel {
+				vector.FillRect(dst, float32(x), float32(y), float32(a.px(3)), float32(h), th.Accent, false)
+			}
+			tx := x + a.px(20)
+			if img != nil {
+				iw, ih := fitIn(img, h*2, h-a.px(8))
+				drawFace(dst, img, tx, y+(h-ih)/2, iw, ih, 1)
+				tx += h*2 + a.px(12)
+			}
+			ty := y + (h-a.px(th.FontSize)*1.3)/2
+			a.drawText(dst, lbl, a.font, tx, ty, th.Text)
+			c := strings.Join(meta, "  ·  ")
+			cw, _ := measure(c, a.small)
+			a.drawText(dst, c, a.small, x+w-a.px(20)-cw, ty+a.px(th.FontSize-th.SmallSize)/2, th.Dim)
+			continue
+		}
+		// grid and strip: a card with the picture on top and the text under it; without
+		// cards the entries float, and all but the selected one are dimmed
+		bright, txt := 1.0, th.Text
+		if th.Systems.Cards {
+			bg := dim(th.Panel, 0xe0)
+			if sel {
+				bg = th.TileSel
+			}
+			r := a.px(12)
+			fillRound(dst, x, y, w, h, r, bg)
+			if sel {
+				strokeRound(dst, x, y, w, h, r, a.px(2), th.Accent)
+			}
+		} else if !sel {
+			bright, txt = 0.35, th.Dim
+		}
+		inset, lineH, smallH := a.px(12), a.px(th.FontSize*1.3), a.px(th.SmallSize*1.4)
+		textH := smallH * float64(min(len(meta), 1))
+		if lbl != "" {
+			textH += lineH
+		}
+		if img != nil {
+			iw, ih := fitIn(img, w-2*inset, h-2*inset-textH)
+			drawFace(dst, img, x+(w-iw)/2, y+inset+(h-2*inset-textH-ih)/2, iw, ih, bright)
+		}
+		ty := y + h - inset - textH
+		if img == nil {
+			ty = y + (h-textH)/2
+		}
+		for _, l := range wrap(lbl, a.font, w-2*inset, 1) {
+			lw, _ := measure(l, a.font)
+			a.drawText(dst, l, a.font, x+(w-lw)/2, ty, txt)
+			ty += lineH
+		}
+		if len(meta) > 0 {
+			c := strings.Join(meta, " · ")
+			cw, _ := measure(c, a.small)
+			a.drawText(dst, c, a.small, x+(w-min(cw, w))/2, ty, th.Dim)
+		}
+	}
+	if a.sysShows("description") && a.sysSel < len(ps) {
+		_, y := a.sysArea()
+		y += a.px(th.FontSize * 0.4)
+		dw := math.Min(float64(a.w)-2*a.px(th.Pad), a.px(900))
+		for _, l := range wrap(a.sysInfo(ps[a.sysSel].system).Description, a.font, dw, 3) {
+			lw, _ := measure(l, a.font)
+			a.drawText(dst, l, a.font, (float64(a.w)-lw)/2, y, th.Dim)
+			y += a.px(th.FontSize * 1.4)
+		}
+	}
+	help := "Arrows/wheel: choose   " + hint("ok") + "/click: open   " + hint("menu") + "/right-click: settings   " + hint("rescan") + ": rescan folders   " + hint("fullscreen") + ": fullscreen"
+	if len(ps) == 0 {
+		help = "Put games in system folders (scummvm/, dos/, snes/, psx/… as in ES-DE) inside a game folder, then add it in settings: Tab"
+	}
+	st := a.statusLine(help)
+	a.drawText(dst, st, a.small, a.px(th.Pad), float64(a.h)-a.px(th.SmallSize*1.7), th.Dim)
+}
+
+// fitIn scales img to fit inside maxW × maxH, keeping its shape.
+func fitIn(img *ebiten.Image, maxW, maxH float64) (w, h float64) {
+	b := img.Bounds()
+	k := max(min(maxW/float64(b.Dx()), maxH/float64(b.Dy())), 0)
+	return float64(b.Dx()) * k, float64(b.Dy()) * k
+}
+
+// sysImage is system sys's picture from the theme ([systems] image), or nil. Loaded once per theme.
+// shortcut: decoded on the UI thread on first draw; fine for a few dozen small pictures, move to the art loader if themes ship big ones.
+func (a *app) sysImage(sys string) *ebiten.Image {
+	if img, ok := a.sysImgs[sys]; ok {
+		return img
+	}
+	var img *ebiten.Image
+	if p := a.th.Asset(strings.ReplaceAll(a.th.Systems.Image, "{system}", sys)); p != "" {
+		if _, err := os.Stat(p); err == nil { // themes may picture only some systems
+			if m, err := art.Decode(p, 1024); err != nil {
+				a.status = "theme image: " + err.Error()
+			} else {
+				img = ebiten.NewImageFromImage(m)
+			}
+		}
+	}
+	if a.sysImgs == nil {
+		a.sysImgs = map[string]*ebiten.Image{}
+	}
+	a.sysImgs[sys] = img
+	return img
+}

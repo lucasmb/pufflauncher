@@ -112,6 +112,9 @@ type item struct {
 	i, k  int
 	z     float64
 	faces []face // front face last
+	over  *face  // drawn on top at opacity overA: the pre-drawn 3D box fading over a turning one
+	overA float32
+	cam   *cam // its own camera (a turning box, seen close up); nil = the ring's
 }
 
 func (a *app) drawCarousel(dst *ebiten.Image) {
@@ -170,7 +173,7 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			continue // edge-on or facing away
 		}
 		i := mod(base+k, n)
-		g := a.lib.Games[a.shown[i]]
+		g := a.gameAt(a.shown[i])
 		sin, cos := math.Sincos(ang)
 		// centre of the front face, the image's x and y directions, and "into the box"
 		var ctr, ex, ey, in v3
@@ -184,16 +187,26 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		bright := float32(1 - 0.55*ctr.z/(2*r))
 		b := a.artFor(g)
 		turning := i == a.sel && a.flipT > 0
-		img, w, h, solid := a.coverImg(g), bw, bh, ring.Boxes == "solid"
+		img, w, h, solid := a.coverImg(g), bw, bh, ring.Boxes == "solid" && !isFolder(g) // folders stand as flat icons
+		box3d := ring.Art == "box3d"
+		// fit keeps a 3D box's own shape inside a bh × bh square: portrait boxes are bh tall,
+		// landscape ones (SNES, N64) bh wide, so both read as the same size of box
+		fit := func(aspect float64) (float64, float64) {
+			if aspect > 1 {
+				return bh, bh / aspect
+			}
+			return bh * aspect, bh
+		}
+		var pre *ebiten.Image
 		switch {
-		case ring.Art == "box3d" && turning:
-			solid = true // a pre-drawn 3D box can't turn: build a real one from its art
-		case ring.Art == "box3d" && b.ring != nil:
+		case box3d && turning:
+			solid, pre = true, b.ring // a pre-drawn 3D box can't turn: build a real one from its art
+		case box3d && b.ring != nil:
 			// already drawn in 3D: face the camera, keep its own shape
 			img, solid = b.ring, false
 			ex, ey = v3{1, 0, 0}, v3{0, 1, 0}
 			s := img.Bounds()
-			w = bh * float64(s.Dx()) / float64(s.Dy())
+			w, h = fit(float64(s.Dx()) / float64(s.Dy()))
 		case ring.Art == "logo" || ring.Art == "marquee":
 			img, solid = b.ring, false
 			if img == nil {
@@ -203,16 +216,47 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			fit := math.Min(bw/float64(s.Dx()), bh/float64(s.Dy()))
 			w, h = float64(s.Dx())*fit, float64(s.Dy())*fit
 		}
+		var sk skin
+		var ratio float64
+		if solid {
+			sk, ratio = a.skinFor(g, turning)
+			if box3d { // the art's own shape, as the pre-drawn boxes
+				w, h = fit((sk.front.u1 - sk.front.u0) / (sk.front.v1 - sk.front.v0))
+			}
+		}
 		pop := 1 + (th.Box.Zoom-1)*math.Max(0, 1-math.Abs(ang)/step) // the one in front stands out
 		w, h = w*pop, h*pop
-		it := item{i: i, k: base + k - int(math.Round(a.carTarget))}
-		if solid {
-			sk, ratio := a.skinFor(g, turning)
-			depth := w * ratio
-			if turning {
-				a.turn(&ctr, &ex, &in, depth)
+		// onFloor moves the centre of a box hh tall down so it stands on the ring's floor
+		onFloor := func(hh float64) v3 {
+			if vertical || !box3d {
+				return ctr
 			}
-			it.faces = solidFaces(sk, ctr, ex, ey, in, w, h, depth, c.pos(), bright)
+			return ctr.add(ey.mul((bh*pop - hh) / 2))
+		}
+		it := item{i: i, k: base + k - int(math.Round(a.carTarget))}
+		if pre != nil {
+			// the pre-drawn box fades out as the turn starts and back in as it ends, so the
+			// swap between it and the real box is never seen
+			if k := float32(1 - a.flipT/0.35); k > 0 {
+				s := pre.Bounds()
+				pw, ph := fit(float64(s.Dx()) / float64(s.Dy()))
+				pc := onFloor(ph * pop)
+				hx, hy := v3{pw * pop / 2, 0, 0}, v3{0, ph * pop / 2, 0}
+				f := whole(pre, pc.sub(hx).sub(hy), pc.add(hx).sub(hy), pc.sub(hx).add(hy), pc.add(hx).add(hy), bright)
+				it.over, it.overA = &f, k
+			}
+		}
+		ctr = onFloor(h)
+		if solid {
+			depth := min(w, h) * ratio // spine thickness follows the box's short side
+			eye := c.pos()
+			if turning {
+				// seen close up, so its sides recede as a real box's would while it turns
+				it.cam = &cam{vx: ctr.x, vy: ctr.y, dist: max(w, h) * 3.5}
+				eye = it.cam.pos()
+				a.turn(&ctr, &ex, &ey, &in, depth, max(w, h))
+			}
+			it.faces = solidFaces(sk, ctr, ex, ey, in, w, h, depth, eye, bright)
 		} else {
 			flipped := false
 			if turning { // a flat card turns about its own plane
@@ -236,9 +280,17 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 	if refl > 0 { // mirror images first, so every box stands in front of them
 		floor := front.y + bh/2
 		for _, it := range items {
-			for _, f := range it.faces {
+			fs, ka, ic := it.faces, it.solidA(), it.camOr(c)
+			if it.over != nil {
+				fs = append(slices.Clone(fs), *it.over)
+			}
+			for fi, f := range fs {
 				if f.bl.y < floor-0.5 { // only faces standing on the floor (not lids)
 					continue
+				}
+				k := ka
+				if fi == len(it.faces) { // the pre-drawn box's own reflection
+					k = it.overA
 				}
 				m := func(p v3) v3 { return v3{p.x, 2*floor - p.y, p.z} }
 				// the bottom 40% of the face, upside down below the floor, fading out
@@ -246,20 +298,40 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 				mf.tl, mf.tr = f.bl, f.br
 				mf.bl, mf.br = m(lerp3(f.bl, f.tl, 0.4)), m(lerp3(f.br, f.tr, 0.4))
 				mf.v0, mf.v1 = f.v1, f.v1-(f.v1-f.v0)*0.4
-				drawQuad(clip, c, mf, func(v float64) float32 { return float32(refl * (1 - v)) })
+				drawQuad(clip, ic, mf, func(v float64) float32 { return float32(refl*(1-v)) * k })
 			}
 		}
 	}
 	hits := make([]hitRect, 0, len(items))
 	for _, it := range items {
 		var x0, y0, x1, y1 float64
+		ka, ic := it.solidA(), it.camOr(c)
 		for _, f := range it.faces {
-			x0, y0, x1, y1 = drawQuad(clip, c, f, nil) // the front face is last: its bounds are the hit area
+			x0, y0, x1, y1 = drawQuad(clip, ic, f, func(float64) float32 { return ka }) // the front face is last: its bounds are the hit area
+		}
+		if it.over != nil {
+			drawQuad(clip, ic, *it.over, func(float64) float32 { return it.overA })
 		}
 		hits = append(hits, hitRect{i: it.i, k: it.k, x: x0, y: y0, w: x1 - x0, h: y1 - y0})
 	}
 	slices.Reverse(hits) // nearest first, so clicks pick the box on top
 	a.rects = append(a.rects, hits...)
+}
+
+// solidA is the opacity of the item's own faces: a turning box fades out in the second half
+// of the pre-drawn box fading in, as that one doesn't cover all of it.
+func (it item) solidA() float32 {
+	if it.over == nil {
+		return 1
+	}
+	return min(1, 2*(1-it.overA))
+}
+
+func (it item) camOr(c cam) cam {
+	if it.cam != nil {
+		return *it.cam
+	}
+	return c
 }
 
 // updateCarousel turns the ring: ←/→ (and ↑/↓) one box, faster when held, PgUp/PgDn five (the mouse is in

@@ -2,15 +2,19 @@
 package library
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lucasmb/pufflauncher/internal/archive"
 	"github.com/lucasmb/pufflauncher/internal/scummvm"
@@ -22,8 +26,24 @@ type Source string
 const (
 	FromTarget  Source = "target"  // configured in scummvm.ini; Path is the target name
 	FromDir     Source = "dir"     // plain game folder
-	FromArchive Source = "archive" // sqsh/zip file
+	FromArchive Source = "archive" // sqsh image
+	FromROM     Source = "rom"     // ROM, disc image or zipped game file
 )
+
+// The systems with code of their own; the others in Systems are ROM systems. Each is the
+// subfolder of a game dir that holds its games, as in ES-DE: <dir>/scummvm, <dir>/dos,
+// <dir>/snes and so on.
+const (
+	ScummVM = "scummvm"
+	DOS     = "dos"
+	SNES    = "snes"
+)
+
+// dosFiles are whole DOS games in one file; only the DOSBox Pure core plays them.
+var dosFiles = []string{".zip", ".dosz"}
+
+// scummvmFiles name a ScummVM game id (ES-DE uses both).
+var scummvmFiles = []string{".scummvm", ".svm"}
 
 type Game struct {
 	ID       string   `json:"id"`
@@ -33,14 +53,33 @@ type Game struct {
 	GameID   string   `json:"gameId,omitempty"`   // engine:gameid, empty until detected
 	SavePath string   `json:"savePath,omitempty"` // override; default is <config>/saves/<id>
 	Args     []string `json:"args,omitempty"`     // extra scummvm args, e.g. --fullscreen
+	System   string   `json:"system,omitempty"`   // one of Systems; "" is ScummVM (libraries from before systems)
+	Favorite bool     `json:"favorite,omitempty"`
+	// Group is the subfolder of snes/ the ROM is in ("translations", "homebrew"); "" = main library.
+	Group string `json:"group,omitempty"`
+	// LastPlayed is when the game was last started, Added when a scan first found it and
+	// Seen when a scan last found it, in Unix seconds; 0 = never or unknown.
+	LastPlayed int64 `json:"lastPlayed,omitempty"`
+	Added      int64 `json:"added,omitempty"`
+	Seen       int64 `json:"seen,omitempty"`
+	// Missing games were not found by the last scan (drive unplugged, ScummVM not found).
+	// They are hidden but keep their data, and come back as they were when found again.
+	Missing bool `json:"missing,omitempty"`
 }
+
+// forgetAfter is how long a missing game is kept before a scan drops it for good.
+const forgetAfter = 90 * 24 * time.Hour
+
+// Sys is the game's system, with old entries counted as ScummVM.
+func (g Game) Sys() string { return cmp.Or(g.System, ScummVM) }
 
 // Library is the saved game list plus where it lives on disk.
 type Library struct {
-	Games    []Game   `json:"games"`
-	Roots    []string `json:"roots,omitempty"` // legacy: moved to config.toml game_dirs
-	ConfDir  string   `json:"-"`
-	CacheDir string   `json:"-"`
+	Games    []Game    `json:"games"`
+	Roots    []string  `json:"roots,omitempty"` // legacy: moved to config.toml game_dirs
+	ConfDir  string    `json:"-"`
+	CacheDir string    `json:"-"`
+	mod      time.Time // library.json's mtime when last loaded or saved, see Changed
 }
 
 // Dirs returns the default config and cache dirs for pufflauncher.
@@ -80,7 +119,30 @@ func Load(confDir, cacheDir string) (*Library, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.mod = l.fileMod()
 	return l, json.Unmarshal(b, l)
+}
+
+func (l *Library) fileMod() time.Time {
+	st, err := os.Stat(filepath.Join(l.ConfDir, "library.json"))
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+// Reload reads library.json again when another process (like `pufflauncher scan`) rewrote
+// it since this library was loaded or saved, and reports whether it did.
+func (l *Library) Reload() (bool, error) {
+	if l.fileMod().Equal(l.mod) {
+		return false, nil
+	}
+	n, err := Load(l.ConfDir, l.CacheDir)
+	if err != nil {
+		return false, err
+	}
+	l.Games, l.mod = n.Games, n.mod
+	return true, nil
 }
 
 // Save writes library.json atomically so a crash never truncates it.
@@ -96,7 +158,11 @@ func (l *Library) Save() error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(l.ConfDir, "library.json"))
+	if err := os.Rename(tmp, filepath.Join(l.ConfDir, "library.json")); err != nil {
+		return err
+	}
+	l.mod = l.fileMod()
+	return nil
 }
 
 // Find returns the game with id, or nil.
@@ -109,50 +175,64 @@ func (l *Library) Find(id string) *Game {
 	return nil
 }
 
-// Scan rebuilds the game list from scummvm targets and the roots folders,
-// keeping user overrides (SavePath, Args, GameID) for games already known.
-func (l *Library) Scan(bin string, roots []string) error {
+// Scan rebuilds the game list from scummvm targets and the scummvm/, dos/ and snes/
+// folders of each root, keeping user data (SavePath, Args, GameID, favorites, play
+// times) for games already known. bin may be "" when ScummVM is not installed: then only
+// .scummvm files are found for ScummVM. skipped lists roots with none of those folders.
+// Known games it doesn't find are kept as Missing for forgetAfter, so an unplugged drive
+// or a wrong ScummVM path costs no favorites, play times or save folders.
+func (l *Library) Scan(bin string, roots []string) (skipped []string, err error) {
 	old := map[string]Game{} // keyed by source+path, which is stable across scans
 	for _, g := range l.Games {
 		old[string(g.Source)+"|"+g.Path] = g
 	}
 	var found []Game
 
-	targets, err := scummvm.Targets(bin)
-	if err != nil {
-		return err
-	}
-	for _, t := range targets {
-		found = append(found, Game{Name: t.Description, Source: FromTarget, Path: t.Name, GameID: t.EngineID + ":" + t.GameID})
+	if bin != "" {
+		targets, err := scummvm.Targets(bin)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range targets {
+			found = append(found, Game{Name: t.Description, Source: FromTarget, Path: t.Name, GameID: t.EngineID + ":" + t.GameID, System: ScummVM})
+		}
 	}
 
 	for _, root := range roots {
-		ms, err := scummvm.Detect(bin, root, true)
-		if err != nil {
-			return err
+		n := len(found)
+		has := false
+		if d := filepath.Join(root, ScummVM); isDir(d) {
+			has = true
+			found = append(found, scanScummVM(bin, d)...)
 		}
-		for _, m := range ms {
-			found = append(found, Game{Name: m.Description, Source: FromDir, Path: m.Path, GameID: m.GameID})
+		if d := filepath.Join(root, DOS); isDir(d) {
+			has = true
+			found = append(found, scanDOS(d, "")...)
 		}
-		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil // unreadable dirs are skipped, not fatal
+		for _, s := range Systems {
+			if d := filepath.Join(root, s.Name); s.Exts != nil && isDir(d) {
+				has = true
+				found = append(found, scanROMs(s, d)...)
 			}
-			if !d.IsDir() && archive.Is(p) {
-				name := strings.ReplaceAll(strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())), "_", " ")
-				found = append(found, Game{Name: name, Source: FromArchive, Path: p})
-			}
-			return nil
-		})
-		if err != nil {
-			return err
 		}
+		if !has {
+			skipped = append(skipped, root)
+			slog.Warn("game folder has no system subfolder (scummvm, dos, snes, psx…)", "dir", root)
+		}
+		slog.Debug("scanned", "dir", root, "games", len(found)-n)
 	}
 
-	used := map[string]bool{}
+	now := time.Now()
+	seen := map[string]bool{}
 	for i, g := range found {
-		if o, ok := old[string(g.Source)+"|"+g.Path]; ok {
-			g.ID, g.SavePath, g.Args = o.ID, o.SavePath, o.Args
+		key := string(g.Source) + "|" + g.Path
+		seen[key] = true
+		g.Added, g.Seen = now.Unix(), now.Unix()
+		if o, ok := old[key]; ok {
+			g.ID, g.SavePath, g.Args, g.Favorite, g.LastPlayed = o.ID, o.SavePath, o.Args, o.Favorite, o.LastPlayed
+			if o.Added != 0 {
+				g.Added = o.Added
+			}
 			if g.GameID == "" {
 				g.GameID = o.GameID
 			}
@@ -160,16 +240,182 @@ func (l *Library) Scan(bin string, roots []string) error {
 				g.Name = o.Name
 			}
 		}
-		if g.ID == "" || used[g.ID] {
-			g.ID = uniqueID(slug(g.Name), used)
-		}
-		used[g.ID] = true
 		found[i] = g
+	}
+	// A game moved to another folder (as the ES-DE layout asks) is the same game: a new one
+	// with the same system and file/folder name as exactly one old one not found takes it over.
+	gone := map[string][]Game{}
+	for _, o := range l.Games {
+		if !seen[string(o.Source)+"|"+o.Path] && o.Source != FromTarget {
+			k := o.Sys() + "|" + filepath.Base(o.Path)
+			gone[k] = append(gone[k], o)
+		}
+	}
+	for i, g := range found {
+		k := g.Sys() + "|" + filepath.Base(g.Path)
+		if old[string(g.Source)+"|"+g.Path].ID != "" || len(gone[k]) != 1 {
+			continue
+		}
+		o := gone[k][0]
+		g.ID, g.SavePath, g.Args, g.Favorite, g.LastPlayed, g.Added = o.ID, o.SavePath, o.Args, o.Favorite, o.LastPlayed, cmp.Or(o.Added, g.Added)
+		found[i] = g
+		seen[string(o.Source)+"|"+o.Path] = true // moved, not missing
+		delete(gone, k)
+	}
+	for _, o := range l.Games { // not found this time: keep a while, hidden
+		if !seen[string(o.Source)+"|"+o.Path] && o.Seen != 0 && now.Sub(time.Unix(o.Seen, 0)) < forgetAfter {
+			o.Missing = true
+			found = append(found, o)
+		}
+	}
+	// Known games get their IDs first, so a new game of the same name can't take an old
+	// one's ID (and with it that game's save folder, saves/<id>).
+	used := map[string]bool{}
+	for _, g := range found {
+		if g.ID != "" {
+			used[g.ID] = true
+		}
+	}
+	for i := range found {
+		if found[i].ID == "" {
+			found[i].ID = uniqueID(slug(found[i].Name), used)
+			used[found[i].ID] = true
+		}
 	}
 	sort.Slice(found, func(i, j int) bool { return strings.ToLower(found[i].Name) < strings.ToLower(found[j].Name) })
 	l.Games = found
-	return nil
+	return skipped, nil
 }
+
+// scanDOS finds the DOS games in dir: folders with a .bat or .conf in them, and .zip /
+// .dosz files. A folder holding several game folders, or no program, is a group
+// (dos/DOSPACK/ALADDIN is ALADDIN in group DOSPACK), one level deep.
+func scanDOS(dir, group string) []Game {
+	var games []Game
+	es, _ := os.ReadDir(dir) // an unreadable folder just has no games
+	for _, e := range es {
+		switch p := filepath.Join(dir, e.Name()); {
+		case e.IsDir() && (group != "" || hasProgram(p) && gameDirs(p) < 2):
+			games = append(games, Game{Name: e.Name(), Source: FromDir, Path: p, System: DOS, Group: group})
+		case e.IsDir():
+			games = append(games, scanDOS(p, e.Name())...)
+		case hasExt(p, dosFiles):
+			games = append(games, Game{Name: fileTitle(p), Source: FromROM, Path: p, System: DOS, Group: group})
+		}
+	}
+	return games
+}
+
+// hasProgram reports whether dir directly holds a .bat or .conf to start DOSBox with.
+func hasProgram(dir string) bool {
+	es, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(es, func(e os.DirEntry) bool { return hasExt(e.Name(), dosStartExts) })
+}
+
+var dosStartExts = []string{".bat", ".conf"}
+
+// gameDirs counts dir's subfolders that hold a program: a game pack has many.
+func gameDirs(dir string) int {
+	es, _ := os.ReadDir(dir)
+	n := 0
+	for _, e := range es {
+		if e.IsDir() && hasProgram(filepath.Join(dir, e.Name())) {
+			n++
+		}
+	}
+	return n
+}
+
+// scanScummVM finds the ScummVM games in dir, laid out as ES-DE recommends: a folder per
+// game ("Beneath a Steel Sky/" or "sky.scummvm/") with a .scummvm file right in it whose
+// text is the game id; also .sqsh images, and whatever `scummvm --detect` recognizes in
+// the other folders. A .scummvm file deeper inside a game folder is not looked for.
+func scanScummVM(bin, dir string) []Game {
+	var games []Game
+	named := map[string]bool{} // folders a .scummvm file already describes
+	es, _ := os.ReadDir(dir)   // an unreadable folder just has no games
+	for _, e := range es {
+		p := filepath.Join(dir, e.Name())
+		switch {
+		case e.IsDir():
+			if g, ok := scummvmFolder(p); ok {
+				named[p] = true
+				games = append(games, g)
+			}
+		case hasExt(p, scummvmFiles): // right in scummvm/: the data is there too
+			games = append(games, Game{Name: fileTitle(p), Source: FromDir, Path: dir, GameID: scummvmID(p), System: ScummVM})
+		case archive.IsSquash(p):
+			games = append(games, Game{Name: fileTitle(p), Source: FromArchive, Path: p, System: ScummVM})
+		}
+	}
+	if bin == "" {
+		return games
+	}
+	ms, _ := scummvm.Detect(bin, dir, true) // never fails: no output is no games
+	inNamed := func(p string) bool {        // a game's own subfolder (extras, demos) is part of it
+		for p = filepath.Clean(p); p != dir && p != filepath.Dir(p); p = filepath.Dir(p) {
+			if named[p] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range ms {
+		if !inNamed(m.Path) {
+			games = append(games, Game{Name: m.Description, Source: FromDir, Path: m.Path, GameID: m.GameID, System: ScummVM})
+		}
+	}
+	return games
+}
+
+// scummvmFolder reads the game folder p by the .scummvm (or .svm) file right in it: the one
+// named like the folder ("sky.scummvm/sky.scummvm") if there is one, else the first.
+func scummvmFolder(p string) (Game, bool) {
+	es, _ := os.ReadDir(p)
+	f := ""
+	for _, e := range es {
+		if n := e.Name(); e.Type().IsRegular() && hasExt(n, scummvmFiles) && (f == "" || n == filepath.Base(p)) {
+			f = n
+		}
+	}
+	if f == "" {
+		return Game{}, false
+	}
+	return Game{Name: fileTitle(p), Source: FromDir, Path: p, GameID: scummvmID(filepath.Join(p, f)), System: ScummVM}, true
+}
+
+// scummvmID is the game id a .scummvm file holds. An empty file is named by its id
+// ("monkey2.scummvm", as Batocera does), or is detected when its name has spaces and so
+// can't be one.
+func scummvmID(p string) string {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		slog.Warn("read .scummvm file", "path", p, "err", err)
+	}
+	id := strings.TrimSpace(string(b))
+	if id == "" && !strings.ContainsAny(trimExt(p), " \t") {
+		id = trimExt(p)
+	}
+	return id
+}
+
+func isDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func hasExt(p string, exts []string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	for _, e := range exts {
+		if ext == e {
+			return true
+		}
+	}
+	return false
+}
+
+// fileTitle is a file name without its extension or underscores.
+func fileTitle(p string) string { return strings.ReplaceAll(trimExt(p), "_", " ") }
 
 // Title turns a game name into a search title: no "(Windows/Spanish)" variants,
 // no file-name underscores, digits split from letters ("Phantasmagoria2" -> "Phantasmagoria 2").
@@ -182,11 +428,15 @@ func Title(name string) string {
 
 // ArtKey names a game's downloaded media. Versions of one game share it, so they share
 // one cover, spine, manual, video and info file: "The Dig (Spanish)" and "Dig, The"
-// are both "dig".
-func ArtKey(name string) string {
-	k := slug(Title(name))
+// are both "dig". Other systems get a prefix ("snes-aladdin"), so the SNES and DOS
+// Aladdin keep their own art.
+func ArtKey(g Game) string {
+	k := slug(Title(g.Name))
 	for _, a := range []string{"the", "a", "an"} {
 		k = strings.TrimSuffix(strings.TrimPrefix(k, a+"-"), "-"+a)
+	}
+	if g.Sys() != ScummVM {
+		k = g.Sys() + "-" + k
 	}
 	return k
 }

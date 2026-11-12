@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"golang.org/x/image/font/gofont/goregular"
 
 	"github.com/lucasmb/pufflauncher/internal/config"
+	"github.com/lucasmb/pufflauncher/internal/library"
 	"github.com/lucasmb/pufflauncher/internal/theme"
 )
 
@@ -29,6 +31,7 @@ func TestCompleteDir(t *testing.T) {
 func TestMenuFolders(t *testing.T) {
 	cfg, _, _ := config.Load(t.TempDir())
 	a := &app{cfg: cfg}
+	a.menu.page = 3 // Folders
 	find := func(label string) row {
 		for _, r := range a.menuRows() {
 			if r.label == label {
@@ -62,6 +65,7 @@ func TestMenuThemeSwitch(t *testing.T) {
 	}
 	a := &app{cfg: cfg, fontSrc: src, arts: map[string]*boxArt{}, scale: 1}
 	a.applyTheme()
+	a.menu.page = 1 // Appearance
 	seen := map[string]bool{}
 	for range theme.List(cfg.ThemeSearchDirs()) {
 		for _, r := range a.menuRows() {
@@ -114,5 +118,90 @@ func TestPickerArgs(t *testing.T) {
 func TestWrapNoRoom(t *testing.T) {
 	if got := wrap("a long description", nil, 100, 0); got != nil {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestCycle(t *testing.T) {
+	opts := []string{"", "standalone", "snes9x"}
+	if got := cycle(opts, "", 1); got != "standalone" {
+		t.Fatal(got)
+	}
+	if got := cycle(opts, "snes9x", 1); got != "" {
+		t.Fatal("should wrap to auto:", got)
+	}
+	if got := cycle(opts, "/typed/core.so", -1); got != "snes9x" {
+		t.Fatal("unknown value restarts at auto:", got)
+	}
+	if coreName("/c/bsnes_libretro.so") != "bsnes" {
+		t.Fatal(coreName("/c/bsnes_libretro.so"))
+	}
+}
+
+func TestMenuPages(t *testing.T) {
+	cfg, _, _ := config.Load(t.TempDir())
+	a := &app{cfg: cfg, present: []string{library.SNES}}
+	a.openMenu()
+	var titles []string
+	for _, r := range a.menuRows()[1:] {
+		if r.value == "›" {
+			titles = append(titles, r.label)
+		}
+	}
+	if !slices.Contains(titles, "Controls") || len(titles) != 6 {
+		t.Fatalf("pages %v", titles)
+	}
+	open := func(title string) {
+		for _, r := range a.menuRows() {
+			if r.label == title {
+				r.ok()
+				return
+			}
+		}
+		t.Fatalf("no page %q", title)
+	}
+	open("Emulators")
+	rows := a.menuRows()
+	if rows[a.menu.sel].header {
+		t.Fatal("entered a page on a heading")
+	}
+	var run row
+	for _, r := range rows {
+		if r.label == "Run all games with" {
+			run = r
+		}
+	}
+	run.step(1)
+	if cfg.Emulators[library.SNES] != library.Standalone {
+		t.Fatalf("snes emulator %q", cfg.Emulators[library.SNES])
+	}
+	page := a.menu.page
+	a.menuBack()
+	if a.menu.page != 0 || !a.menu.open || a.menuRows()[a.menu.sel].label != "Emulators" || page == 0 {
+		t.Fatalf("back: page %d sel %d open %v", a.menu.page, a.menu.sel, a.menu.open)
+	}
+}
+
+func TestStickDirs(t *testing.T) {
+	if d := stickDirs(0.3, -0.2); d != [4]bool{} {
+		t.Fatal("drift moved:", d)
+	}
+	if d := stickDirs(-0.9, 0.8); d != [4]bool{false, true, true, false} {
+		t.Fatal(d)
+	}
+}
+
+func TestFitLeft(t *testing.T) {
+	src, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &text.GoTextFace{Source: src, Size: 12}
+	long := "/home/someone/ROMs/scummvm/sky.scummvm"
+	w, _ := text.Measure("…scummvm/sky.scummvm", f, 0)
+	if got := fitLeft(long, f, w); got != "…scummvm/sky.scummvm" {
+		t.Fatalf("got %q", got)
+	}
+	if got := fitLeft("short", f, 1000); got != "short" {
+		t.Fatalf("got %q", got)
 	}
 }
