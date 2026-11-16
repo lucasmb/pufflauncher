@@ -146,6 +146,13 @@ func TestRepoThemes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", asp, err)
 		}
+		sh, err := Load("puffshelf", []string{"../../themes"}, asp)
+		if err != nil || sh.Layout != Spines || len(sh.Shelf.Decor) != 4 {
+			t.Fatalf("puffshelf %s: %v", asp, err)
+		}
+		if _, err := os.Stat(sh.Asset(sh.Shelf.Decor[0])); err != nil {
+			t.Fatal(err)
+		}
 		for _, p := range []string{th.Font, th.Back.Image, strings.ReplaceAll(th.Systems.Image, "{system}", "snes")} {
 			if _, err := os.Stat(th.Asset(p)); err != nil {
 				t.Fatalf("%s: %v", asp, err)

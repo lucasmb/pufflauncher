@@ -1,8 +1,12 @@
 package ui
 
 import (
+	"image"
+	"image/color"
+	"strings"
 	"testing"
 
+	"github.com/lucasmb/pufflauncher/internal/config"
 	"github.com/lucasmb/pufflauncher/internal/library"
 	"github.com/lucasmb/pufflauncher/internal/theme"
 )
@@ -32,5 +36,85 @@ func TestFitShelf(t *testing.T) {
 				t.Fatalf("%d games overflow at boxK %v", c.games, a.boxK)
 			}
 		}
+	}
+}
+
+// Sideways spines (SNES) stand up with their left edge at the bottom; upright ones are kept.
+func TestUpright(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 3, 1)) // a 3×1 strip: red, green, blue
+	img.Set(0, 0, color.RGBA{255, 0, 0, 255})
+	img.Set(2, 0, color.RGBA{0, 0, 255, 255})
+	up := upright(img)
+	if b := up.Bounds(); b.Dx() != 1 || b.Dy() != 3 {
+		t.Fatalf("size %v", up.Bounds())
+	}
+	if r, _, _, _ := up.At(0, 2).RGBA(); r>>8 != 255 { // left end now at the bottom
+		t.Fatal("not turned anticlockwise")
+	}
+	if tall := image.NewRGBA(image.Rect(0, 0, 1, 3)); upright(tall) != image.Image(tall) {
+		t.Fatal("upright spine turned")
+	}
+}
+
+// Shelves with decorations keep room for one, so fewer boxes fit on a shelf.
+func TestDecorRoom(t *testing.T) {
+	th, _ := theme.Load("retro-shelf", nil, "")
+	a := &app{th: th, w: 1280, h: 800, scale: 1, boxK: 1, lib: &library.Library{}}
+	bare := a.computeCols()
+	a.th.Shelf.Decor = []string{"plant.png"}
+	if with := a.computeCols(); with >= bare || a.decorW() <= 0 {
+		t.Fatalf("cols %d with decor, %d without", with, bare)
+	}
+}
+
+// The generated board is the same every time, and its top surface is lighter than its front edge.
+func TestWoodImage(t *testing.T) {
+	face, top := theme.Color{R: 100, G: 60, B: 30, A: 255}, theme.Color{R: 200, G: 140, B: 80, A: 255}
+	a, b := woodImage(300, 30, 1, face, top), woodImage(300, 30, 1, face, top)
+	if string(a.Pix) != string(b.Pix) {
+		t.Fatal("not deterministic")
+	}
+	sum := func(y int) (n int) {
+		for x := range 300 {
+			n += int(a.RGBAAt(x, y).R)
+		}
+		return n
+	}
+	if sum(3) <= sum(20) || sum(20) <= sum(29) {
+		t.Fatalf("rows not shaded top to bottom: %d %d %d", sum(3), sum(20), sum(29))
+	}
+}
+
+func TestRegions(t *testing.T) {
+	for name, want := range map[string]string{
+		"ActRaiser (USA)":                   "usa",
+		"Alcahest (Japan)":                  "japan",
+		"Super Mario World (USA, Europe)":   "usa europe",
+		"Tetris (World) (Rev 1)":            "world",
+		"Indiana Jones (CD/DOS/English)":    "",
+		"Zelda (E) [!]":                     "europe",
+		"Day of the Tentacle":               "",
+		"Wario Land (Japan, USA) (Japan) ":  "japan usa",
+		"Unreleased (Proto) (Unknown, USA)": "usa",
+	} {
+		if got := strings.Join(regions(name), " "); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+}
+
+// A pane size of 1 or less is a share of the window; a system with its own theme uses it.
+func TestPaneShareAndSystemTheme(t *testing.T) {
+	th := theme.Default()
+	th.Pane.Size = 0.25
+	a := &app{th: th, w: 1600, h: 900, scale: 1, cfg: &config.Config{Theme: "default", SystemThemes: map[string]string{"psx": "showcase"}}}
+	if _, _, w, _, ok := a.sidePane(); !ok || w != 400 {
+		t.Fatalf("pane width %v ok %v", w, ok)
+	}
+	if a.themeName() != "default" {
+		t.Fatal(a.themeName())
+	}
+	if a.system = "psx"; a.themeName() != "showcase" {
+		t.Fatal(a.themeName())
 	}
 }

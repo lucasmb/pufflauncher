@@ -25,7 +25,7 @@ func inGroup(g library.Game, sys, group string) bool {
 // matches reports whether hay contains every word of q, ignoring case.
 func matches(hay, q string) bool {
 	hay = strings.ToLower(hay)
-	for _, w := range strings.Fields(strings.ToLower(q)) {
+	for w := range strings.FieldsSeq(strings.ToLower(q)) {
 		if !strings.Contains(hay, w) {
 			return false
 		}

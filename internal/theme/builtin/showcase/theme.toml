@@ -1,28 +1,34 @@
 # Showcase: box fronts face out like a shop display, with a CRT touch.
 name = "Showcase"
 layout = "fronts"
+padding = 28
 
 [colors]
-background = "#0d1020"
-panel = "#161a33e6"
-text = "#e8ecff"
-text_dim = "#8d94c0"
-accent = "#5ee1ff"
-wall_top = "#1b2147"
-wall_bottom = "#07081a"
-plank = "#2b2f52"
-plank_edge = "#5a63a8"
+background = "#10121d"
+panel = "#181b2be6"
+text = "#e3e6f3"
+text_dim = "#8a90ad"
+accent = "#8fd3e0"       # soft display-case light
+wall_top = "#1c2038"
+wall_bottom = "#0b0c16"
+plank = "#2c3048"        # the shelf; its grain is drawn from these two colours
+plank_edge = "#59618c"
 
 [shelf]
-box_width = 140
-box_height = 196
-gap = 26
-plank_height = 14
-lift = 14
+box_width = 160
+box_height = 226
+gap = 30           # room between boxes
+plank_height = 24
+lift = 16
+row_gap = 34       # empty wall between shelves
+
+[box]
+zoom = 1.1         # the selected box stands out
 
 [effects]
-vignette = 0.45
-scanlines = 0.18
+vignette = 0.4
+scanlines = 0.08
+glow = 0.5         # light on the wall behind the shelves
 
 # The info pane for the selected game. Sections are stacked in the order listed;
 # leave one out to hide it. A pane wider than tall puts the art left of the text.
@@ -35,3 +41,7 @@ sections = ["art", "title", "details", "media", "description"]
 [systems]
 layout = "grid"
 show = ["image", "label", "maker", "year", "count"]
+
+# Wide screens give the pane a third of the window: bigger art and video, calmer shelves.
+[aspect."16:9".pane]
+size = 0.33

@@ -248,14 +248,29 @@ from the release tag in CI. A build from an untagged checkout prints something l
 | `feat: …` / `feat(scope): …`                         | minor | v1.4.2 → v1.5.0 |
 | anything else (`fix:`, `chore:`, a merge commit…)    | patch | v1.4.2 → v1.4.3 |
 
-The first release is `v0.1.0`. The workflow then pushes the tag, builds on Linux and macOS (Windows release builds are off for now; `make cross` still makes one), and
-publishes a GitHub release with the binaries, `SHA256SUMS` and generated notes. With squash merges only the
-PR title counts, so give the PR title the right prefix.
+The first release is `v0.1.0`. The workflow then pushes the tag, builds on Linux and macOS (Windows release
+builds are off for now; `make cross` still makes one), and publishes a GitHub release with the binaries,
+`SHA256SUMS` and generated notes.
+
+What counts is the PR title (squash merge) or the commit messages (normal merge). A PR titled
+`feat: sounds and game folders` gives a minor bump; commits like `- Better themes` give only a patch.
+Run `make next-version` before merging to see what the release will be.
 
 The flow is: work on `dev` (or a feature branch), where CI builds and tests every push and PR, then merge into `main`.
 
-To tag by hand, run `make bump` (auto), or `make bump PART=minor` to force the level. Add `PUSH=1` to push
-the tag. If HEAD is already tagged, `bump` prints that tag and does nothing, so re-runs are safe.
+**Releasing a specific version or commit by hand.** A pushed `vX.Y.Z` tag releases the commit it points to:
+
+```sh
+make bump PART=minor              # tag HEAD with the next minor version and push it
+git tag v0.4.0 <commit> && git push origin v0.4.0   # or pick the version and commit yourself
+```
+
+Never keep tags only on your machine: the versions on GitHub are the real ones. To make local tags match
+GitHub (drops local-only tags): `git fetch --prune --prune-tags --force origin`.
+
+**Why `dev` shows an older version.** `git describe` only sees tags on the commit's own history, and release
+tags sit on the merge commits in `main`. Merge `main` back into `dev` after a release (`git merge origin/main`)
+and local builds show the new version.
 
 **Secrets:** to build the ScreenScraper developer ID into release binaries, set the repository secrets
 `SS_DEVID` and `SS_DEVPASSWORD`. Without them, releases build fine and users set the env vars instead.

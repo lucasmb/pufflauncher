@@ -1,0 +1,20 @@
+# Puffshelf: wooden shelves of spines you can read, with a plant or a toy robot standing at the
+# end of every other shelf. Built on the Retro Shelf theme: only what differs is set here.
+#
+#   decor/   pictures standing on the shelves (transparent PNGs; drawn for this theme)
+name = "Puffshelf"
+library = "retro-shelf"
+font_size = 17
+caption_size = 24
+
+[shelf]               # box, spine and gap sizes come from Retro Shelf
+decor = ["decor/plant.png", "", "decor/robot.png", ""]   # plant, bare, robot, bare…
+decor_width = 120
+
+[box]
+zoom = 1.1         # the selected box stands out
+launch = "zoom"
+
+[pane]
+position = "right"   # its size comes from Retro Shelf (a third of a 16:9 window)
+sections = ["art", "title", "details", "description"]

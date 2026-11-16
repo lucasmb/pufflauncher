@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/lucasmb/pufflauncher/internal/config"
 	"github.com/lucasmb/pufflauncher/internal/library"
 	"github.com/lucasmb/pufflauncher/internal/theme"
 )
@@ -54,7 +55,7 @@ func TestFolders(t *testing.T) {
 		{ID: "c", Name: "Chrono", System: "snes", Group: "translations"},
 		{ID: "d", Name: "Doom", System: library.DOS, Group: "shareware"},
 	}
-	a := &app{lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: theme.Default(), cols: 1}
+	a := &app{cfg: &config.Config{}, lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: theme.Default(), cols: 1}
 	a.refilter()
 	var names []string
 	for _, gi := range a.shown {

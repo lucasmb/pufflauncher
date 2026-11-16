@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/CalebQ42/squashfs"
@@ -20,12 +21,7 @@ var Exts = []string{".sqsh", ".squashfs", ".zip"}
 // Is reports whether name has a supported archive extension.
 func Is(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
-	for _, e := range Exts {
-		if ext == e {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(Exts, ext)
 }
 
 // IsSquash reports whether name is a squashfs image (mountable on Linux).

@@ -175,7 +175,7 @@ func (l *Library) Find(id string) *Game {
 	return nil
 }
 
-// Scan rebuilds the game list from scummvm targets and the scummvm/, dos/ and snes/
+// Scan rebuilds the game list from the scummvm/, dos/ and snes/
 // folders of each root, keeping user data (SavePath, Args, GameID, favorites, play
 // times) for games already known. bin may be "" when ScummVM is not installed: then only
 // .scummvm files are found for ScummVM. skipped lists roots with none of those folders.
@@ -187,17 +187,6 @@ func (l *Library) Scan(bin string, roots []string) (skipped []string, err error)
 		old[string(g.Source)+"|"+g.Path] = g
 	}
 	var found []Game
-
-	if bin != "" {
-		targets, err := scummvm.Targets(bin)
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range targets {
-			found = append(found, Game{Name: t.Description, Source: FromTarget, Path: t.Name, GameID: t.EngineID + ":" + t.GameID, System: ScummVM})
-		}
-	}
-
 	for _, root := range roots {
 		n := len(found)
 		has := false
@@ -263,7 +252,7 @@ func (l *Library) Scan(bin string, roots []string) (skipped []string, err error)
 		delete(gone, k)
 	}
 	for _, o := range l.Games { // not found this time: keep a while, hidden
-		if !seen[string(o.Source)+"|"+o.Path] && o.Seen != 0 && now.Sub(time.Unix(o.Seen, 0)) < forgetAfter {
+		if !seen[string(o.Source)+"|"+o.Path] && o.Source != FromTarget && o.Seen != 0 && now.Sub(time.Unix(o.Seen, 0)) < forgetAfter {
 			o.Missing = true
 			found = append(found, o)
 		}
@@ -287,14 +276,18 @@ func (l *Library) Scan(bin string, roots []string) (skipped []string, err error)
 	return skipped, nil
 }
 
-// scanDOS finds the DOS games in dir: folders with a .bat or .conf in them, and .zip /
-// .dosz files. A folder holding several game folders, or no program, is a group
+// scanDOS finds the DOS games in dir: folders with a .bat or .conf in them, .zip /
+// .dosz files, and .sqsh images (alone or in a folder of their own). A folder holding several game folders, or no program, is a group
 // (dos/DOSPACK/ALADDIN is ALADDIN in group DOSPACK), one level deep.
 func scanDOS(dir, group string) []Game {
 	var games []Game
 	es, _ := os.ReadDir(dir) // an unreadable folder just has no games
 	for _, e := range es {
 		switch p := filepath.Join(dir, e.Name()); {
+		case e.IsDir() && !hasProgram(p) && squashIn(p) != "": // "Dune 2/Dune 2.sqsh"
+			games = append(games, Game{Name: e.Name(), Source: FromArchive, Path: squashIn(p), System: DOS, Group: group})
+		case archive.IsSquash(p):
+			games = append(games, Game{Name: fileTitle(p), Source: FromArchive, Path: p, System: DOS, Group: group})
 		case e.IsDir() && (group != "" || hasProgram(p) && gameDirs(p) < 2):
 			games = append(games, Game{Name: e.Name(), Source: FromDir, Path: p, System: DOS, Group: group})
 		case e.IsDir():
@@ -369,7 +362,8 @@ func scanScummVM(bin, dir string) []Game {
 }
 
 // scummvmFolder reads the game folder p by the .scummvm (or .svm) file right in it: the one
-// named like the folder ("sky.scummvm/sky.scummvm") if there is one, else the first.
+// named like the folder ("sky.scummvm/sky.scummvm") if there is one, else the first. A
+// folder holding a .sqsh image is that image's game, with or without a .scummvm file.
 func scummvmFolder(p string) (Game, bool) {
 	es, _ := os.ReadDir(p)
 	f := ""
@@ -378,10 +372,31 @@ func scummvmFolder(p string) (Game, bool) {
 			f = n
 		}
 	}
-	if f == "" {
+	g := Game{Name: fileTitle(p), Source: FromDir, Path: p, System: ScummVM}
+	if sq := squashIn(p); sq != "" {
+		g.Source, g.Path = FromArchive, sq
+	} else if f == "" {
 		return Game{}, false
 	}
-	return Game{Name: fileTitle(p), Source: FromDir, Path: p, GameID: scummvmID(filepath.Join(p, f)), System: ScummVM}, true
+	if f != "" {
+		g.GameID = scummvmID(filepath.Join(p, f))
+	}
+	return g, true
+}
+
+// squashIn is the .sqsh image right in folder p, if it holds exactly one.
+func squashIn(p string) string {
+	es, _ := os.ReadDir(p)
+	found := ""
+	for _, e := range es {
+		if e.Type().IsRegular() && archive.IsSquash(e.Name()) {
+			if found != "" {
+				return ""
+			}
+			found = filepath.Join(p, e.Name())
+		}
+	}
+	return found
 }
 
 // scummvmID is the game id a .scummvm file holds. An empty file is named by its id

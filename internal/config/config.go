@@ -24,14 +24,16 @@ type Config struct {
 	// ScummVM's is the scummvm setting above.
 	Programs map[string]string `toml:"programs"`
 	// Replaced by emulators/programs; read once to carry old settings over, never written.
-	Runner         string `toml:"runner,omitempty"`
-	RetroArchCore  string `toml:"retroarch_core,omitempty"`
-	SNESCore       string `toml:"snes_core,omitempty"`
-	DOSBox         string `toml:"dosbox,omitempty"`
-	Theme          string `toml:"theme"`           // theme folder name; "default" is built in
-	Fullscreen     bool   `toml:"fullscreen"`      // start the app fullscreen
-	PlayFullscreen bool   `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
-	Mute           bool   `toml:"mute"`            // no UI sounds or video sound; also keeps the audio device closed
+	Runner        string `toml:"runner,omitempty"`
+	RetroArchCore string `toml:"retroarch_core,omitempty"`
+	SNESCore      string `toml:"snes_core,omitempty"`
+	DOSBox        string `toml:"dosbox,omitempty"`
+	Theme         string `toml:"theme"` // theme folder name; "default" is built in
+	// SystemThemes picks another theme for a system (by folder name: "psx"); the rest use Theme.
+	SystemThemes   map[string]string `toml:"system_themes"`
+	Fullscreen     bool              `toml:"fullscreen"`      // start the app fullscreen
+	PlayFullscreen bool              `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
+	Mute           bool              `toml:"mute"`            // no UI sounds or video sound; also keeps the audio device closed
 	// Controls rebinds actions ("info", "flip"…) to key names ("F1") and "Pad <button>" ("Pad R2");
 	// actions left out keep their defaults.
 	Controls  map[string][]string `toml:"controls"`
@@ -58,7 +60,7 @@ type Scrapers struct {
 
 // Load reads <dir>/config.toml. A missing file gives defaults; existed reports which.
 func Load(dir string) (c *Config, existed bool, err error) {
-	c = &Config{Theme: "default", PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Extras: []string{"box3d"}, Order: NormOrder(nil)},
+	c = &Config{Theme: "default", PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Extras: []string{"box3d", "mix"}, Order: NormOrder(nil)},
 		Emulators: map[string]string{}, Programs: map[string]string{}, path: filepath.Join(dir, "config.toml")}
 	b, err := os.ReadFile(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -160,10 +162,8 @@ func CleanDir(p string) (string, error) {
 
 // AddDir appends dir to list unless already present.
 func AddDir(list []string, dir string) []string {
-	for _, d := range list {
-		if d == dir {
-			return list
-		}
+	if slices.Contains(list, dir) {
+		return list
 	}
 	return append(list, dir)
 }

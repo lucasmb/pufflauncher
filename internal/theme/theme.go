@@ -159,8 +159,13 @@ type Shelf struct {
 	Gap        float64 `toml:"gap"`
 	PlankH     float64 `toml:"plank_height"`
 	Lift       float64 `toml:"lift"`       // how far the selected box rises
+	RowGap     float64 `toml:"row_gap"`    // empty wall between one shelf's board and the boxes below it
 	Background string  `toml:"background"` // old name for [background] image, still read
 	Plank      string  `toml:"plank"`      // optional plank image, stretched along the shelf
+	// Decor are pictures standing on the shelves (a plant, a figure), one per shelf in turn,
+	// at alternate ends; "" leaves that shelf bare. Each takes decor_width beside the boxes.
+	Decor  []string `toml:"decor"`
+	DecorW float64  `toml:"decor_width"`
 }
 
 // Back is what is drawn behind the games: the theme's own picture and/or the selected game's
@@ -198,7 +203,7 @@ var (
 // in a pane wider than tall (e.g. at the bottom) the art sits left of the text.
 type Pane struct {
 	Position string   `toml:"position"`   // right, left, bottom or none
-	Size     float64  `toml:"size"`       // width for left/right, height for bottom
+	Size     float64  `toml:"size"`       // width for left/right, height for bottom; 1 or less is a share of the window (0.33)
 	Sections []string `toml:"sections"`   // any of PaneSections, in display order
 	TitleSz  float64  `toml:"title_size"` // the game's name
 	TextSz   float64  `toml:"text_size"`  // everything else
@@ -217,6 +222,7 @@ var PaneSections = []string{"art", "title", "details", "media", "description"}
 type Effects struct {
 	Vignette  float64 `toml:"vignette"`  // 0..1 darkening of the corners
 	Scanlines float64 `toml:"scanlines"` // 0..1 CRT line strength
+	Glow      float64 `toml:"glow"`      // 0..1 soft lamp light in the accent colour on the wall behind shelves
 }
 
 // Color is an RGBA color written as "#rrggbb" or "#rrggbbaa" in TOML.
@@ -256,7 +262,7 @@ func Default() Theme {
 			PlankEdge: Color{0x8a, 0x5e, 0x3a, 0xff},
 		},
 		Tiles: Tiles{TileW: 200, TileH: 150, Gap: 16},
-		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 4, PlankH: 22, Lift: 18},
+		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 8, PlankH: 22, Lift: 18, RowGap: 18, DecorW: 110},
 		Back:  Back{Fit: "cover"},
 		Count: Count{Format: "{shown} / {total}", Position: "search"},
 		Box:   Box{Flip: true, Zoom: 1.06, Launch: "open", LaunchTime: 1.6, Media: "auto"},
@@ -396,6 +402,9 @@ func decode(t *Theme, b []byte, where, aspect string) error {
 		if !slices.Contains(PaneSections, s) {
 			return fmt.Errorf("%s/theme.toml: unknown pane section %q (use %v)", where, s, PaneSections)
 		}
+	}
+	if t.Shelf.DecorW <= 0 || t.Shelf.RowGap < 0 {
+		return fmt.Errorf("%s/theme.toml: shelf decor_width must be above 0 and row_gap 0 or more", where)
 	}
 	if t.Pane.Size <= 0 || t.Pane.TitleSz <= 0 || t.Pane.TextSz <= 0 || t.Caption <= 0 {
 		return fmt.Errorf("%s/theme.toml: pane size, title_size, text_size and caption_size must be above 0", where)

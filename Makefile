@@ -25,7 +25,7 @@ OUT  ?=
 ICON ?=
 WINRES := github.com/tc-hib/go-winres@v0.3.3
 
-.PHONY: help build run test race vet fmt fmt-check check cross clean pack scrape bump
+.PHONY: help build run test race vet fmt fmt-check check cross clean pack scrape bump next-version
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -74,7 +74,12 @@ scrape: ## download missing box art
 clean: ## remove build output
 	rm -rf bin $(DIST)
 
-# Release tags: CI runs this on every merge into main. Locally: make bump [PART=major|minor|patch] [PUSH=1]
+# Release tags: CI runs this on every merge into main. Locally it tags HEAD and pushes the tag, which starts a
+# release of that commit. A tag that is only local is what made local and GitHub versions disagree, so it always pushes.
 PART ?= auto
-bump: ## tag the next version vX.Y.Z (auto reads conventional commits since the last tag)
-	go run ./tools/bump -part $(PART) $(if $(PUSH),-push)
+bump: ## tag HEAD with the next vX.Y.Z and push it (= release it) [PART=major|minor|patch]
+	git fetch --tags origin
+	go run ./tools/bump -part $(PART) -push
+
+next-version: ## print the version the next release would get
+	@git fetch -q --tags origin; go run ./tools/bump -part $(PART) -dry

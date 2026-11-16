@@ -198,7 +198,8 @@ func TestProvidersAndDownload(t *testing.T) {
 	cache = t.TempDir()
 	versions := []library.Game{{ID: "m-en", Name: "Hollywood Monsters (English)"}, {ID: "m-es", Name: "Hollywood Monsters (Spanish)"}}
 	before = ssCalls
-	if n := Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil); n != 1 || ssCalls != before+1 {
+	// 3 calls: ScummVM games try ScreenScraper's DOS and Windows systems first.
+	if n := Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil); n != 1 || ssCalls != before+3 {
 		t.Fatalf("versions: found %d with %d calls", n, ssCalls-before)
 	}
 	if LoadInfo(Dir(cache), versions[1]).Developer != "Dinamic" {
@@ -209,7 +210,7 @@ func TestProvidersAndDownload(t *testing.T) {
 	before = ssCalls
 	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
 	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
-	if in := LoadInfo(Dir(cache), versions[0]); in.Score != "16" || ssCalls != before+1 {
+	if in := LoadInfo(Dir(cache), versions[0]); in.Score != "16" || ssCalls != before+3 {
 		t.Fatalf("old info: %+v after %d calls", in, ssCalls-before)
 	}
 	// A quota reply stops ScreenScraper for the rest of the run, without more calls.

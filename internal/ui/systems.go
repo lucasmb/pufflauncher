@@ -21,17 +21,9 @@ import (
 // label names system sys in the UI.
 func label(sys string) string { return library.SystemOf(sys).Label }
 
-// refreshPresent finds the systems to list: those with a folder in a game dir, plus
-// ScummVM when it has scummvm.ini targets. Done on start, after scans and when settings
-// close, never per frame. Caller holds a.mu (or is Run).
-func (a *app) refreshPresent() {
-	a.present = library.Present(a.cfg.GameDirs)
-	if !slices.Contains(a.present, library.ScummVM) && slices.ContainsFunc(a.lib.Games, func(g library.Game) bool {
-		return g.Source == library.FromTarget && !g.Missing
-	}) {
-		a.present = append([]string{library.ScummVM}, a.present...)
-	}
-}
+// refreshPresent finds the systems to list: those with a folder in a game dir. Done on
+// start, after scans and when settings close, never per frame. Caller holds a.mu (or is Run).
+func (a *app) refreshPresent() { a.present = library.Present(a.cfg.GameDirs) }
 
 // pick is one entry of the systems page.
 type pick struct {
@@ -139,6 +131,7 @@ func (a *app) leaveLibrary() {
 	}
 	a.opened = false
 	a.system, a.sysSel = "", max(slices.Index(a.present, a.system), 0)
+	a.syncTheme()
 	a.refilter()
 }
 
@@ -187,13 +180,47 @@ func (a *app) updateSystems(in nav) {
 		a.openMenu()
 	case in.ok || click:
 		a.system = ps[a.sysSel].system
+		a.syncTheme()
 		a.openGroup("")
 	}
 }
 
 // shownGames is how many of the entries shown are games, not folders.
 func (a *app) shownGames() int {
-	return len(a.shown) - len(slices.DeleteFunc(slices.Clone(a.shown), func(gi int) bool { return gi < len(a.lib.Games) }))
+	n := 0
+	for _, gi := range a.shown { // counted in place: this runs every frame
+		if gi < len(a.lib.Games) {
+			n++
+		}
+	}
+	return n
+}
+
+// folderCount is how many games folder group of the open system holds, counted once per refilter.
+func (a *app) folderCount(group string) int {
+	n, ok := a.folderN[group]
+	if !ok {
+		for _, g := range a.lib.Games {
+			if inGroup(g, a.system, group) {
+				n++
+			}
+		}
+		if a.folderN == nil {
+			a.folderN = map[string]int{}
+		}
+		a.folderN[group] = n
+	}
+	return n
+}
+
+// themeName is the theme for what is on screen: the open system's own, else the main one.
+func (a *app) themeName() string { return cmp.Or(a.cfg.SystemThemes[a.system], a.cfg.Theme) }
+
+// syncTheme switches theme when the system on screen wants another one. Caller holds a.mu.
+func (a *app) syncTheme() {
+	if a.themeName() != a.thName {
+		a.applyTheme()
+	}
 }
 
 // libTotal is how many games the library being browsed has.

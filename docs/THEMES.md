@@ -144,8 +144,8 @@ text_dim = "#9a9dab"       # secondary text, hints
 accent = "#f2a93b"         # highlights, selection bar, source label
 wall_top = "#16171d"       # shelf and carousel layouts: background gradient, top...
 wall_bottom = "#16171d"    # ...to bottom
-plank = "#5a3a22"          # shelf board
-plank_edge = "#8a5e3a"     # its top edge
+plank = "#5a3a22"          # shelf board: wood grain is drawn in this colour...
+plank_edge = "#8a5e3a"     # ...and its lit top surface in this one
 ```
 
 ### `[grid]`
@@ -161,16 +161,43 @@ gap = 16
 
 ```toml
 [shelf]
-box_width = 150      # cover size; the carousel scales it to fill the window, keeping this shape. 3D boxes
-                     # (carousel art = "box3d") keep their own shape inside box_height × box_height:
-                     # portrait boxes are box_height tall, landscape ones (SNES, N64) box_height wide
-box_height = 210
+box_width = 150      # cover size; the carousel scales it to fill the window, keeping this shape
+box_height = 210     # the biggest a box gets: portrait covers fill it, square ones (CD jewel cases)
+                     # are box_width tall, landscape ones (SNES, N64) shorter still. 3D boxes
+                     # (carousel art = "box3d") keep their own shape inside their kind's size
 spine_width = 34     # spines layout
-gap = 4              # space between boxes
+gap = 8              # space between boxes
 plank_height = 22
 lift = 18            # how far the selected box rises
-plank = ""           # optional picture for the board, stretched along it
+row_gap = 18         # empty wall between one shelf's board and the boxes below it
+plank = ""           # optional picture for the board, stretched along it, in place of the drawn wood
+decor = []           # pictures standing on the shelves, one per shelf in turn ("" = a bare shelf)
+decor_width = 110    # room each shelf keeps for its decoration
 ```
+
+No art is pulled out of shape: a cover keeps its proportions inside `box_width` × `box_height`, and spine art
+is stretched at most a quarter to fill its slot; a thinner spine (a CD jewel case) stands in the middle of the
+slot, with the dark edge of its case either side. For a system of thin cases, give it its own theme with a
+smaller `spine_width` (Settings → Appearance → Theme for the open system).
+
+Spines come from the downloaded spine art, or are generated with the game's name. ScreenScraper keeps the
+spines of landscape boxes (SNES, N64…) sideways; they are stood up so their text reads bottom to top.
+
+The selected box glows in the `accent` colour and lights the board under it; the other boxes are dimmed a
+little, and the one under the mouse rises.
+
+**Decorations.** `decor` puts a plant, a figure or a stack of magazines on the shelves, so a long bookcase
+doesn't look like a wall of spines. Every shelf keeps `decor_width` free for one: the first shelf at its left
+end, the next at its right, and so on. The pictures are used in turn, one per shelf, and an empty name leaves
+that shelf's space bare. Use transparent PNGs; each one is fitted to `decor_width` and stands on the board.
+
+```toml
+[shelf]
+decor = ["decor/plant.png", "", "decor/robot.png"]   # plant, bare, robot, plant, bare, robot…
+decor_width = 120
+```
+
+The `themes/puffshelf` folder in the repo is a complete example.
 
 ### `[carousel]`
 
@@ -242,7 +269,7 @@ another click closes it. This works with `position = "none"` too.
 ```toml
 [pane]
 position = "right"   # right, left, bottom or none
-size = 340           # width for right/left, height for bottom
+size = 340           # width for right/left, height for bottom; 1 or less is a share of the window (0.33)
 sections = ["art", "title", "details", "media", "description"]   # any of these, in this order; leave one out to hide it
 title_size = 24      # the game's name
 text_size = 15       # everything else in the pane
@@ -250,8 +277,10 @@ text_size = 15       # everything else in the pane
 
 - `art`: a fixed frame showing the game's mix image (turn on "Mix image" in settings), else its cover and
   spine. Once a game stays selected for 4 seconds, its downloaded video plays here instead, with its sound (unless Settings → Sounds is off), if
-  `ffmpeg` and `ffprobe` are installed. The frame keeps its size, so the text below never jumps.
-- `title`: name; source, year and medium; the score as a bar out of 20 and the age rating.
+  `ffmpeg` and `ffprobe` are installed. F8 (pad: left stick click) pauses and resumes it. The frame keeps its
+  size, so the text below never jumps.
+- `title`: name; source, year and medium, and flags for where the game is from, read from its name
+  ("(USA)", "(Japan)", "(Europe)", "(World)"); the score as a bar out of 20 and the age rating.
 - `details`: genre, players, developer and publisher, whichever are known.
 - `media`: a chip per kind of media (manual, video, spine, box back, mix), lit when the game has it.
 - `description`: the synopsis, as much as fits.
@@ -305,6 +334,7 @@ the carousel with `art = "box3d"`, the pre-drawn 3D box is swapped for a real on
 [effects]
 vignette = 0.0    # 0..1 darkened corners
 scanlines = 0.0   # 0..1 CRT line strength
+glow = 0.0        # 0..1 soft lamp light in the accent colour on the wall behind shelves (no background picture)
 ```
 
 ## 4. Example: a full theme with a picture

@@ -63,6 +63,7 @@ var actions = []action{
 	{"info", "Full info (item view)", keys{ebiten.KeyF1}, pads{ebiten.StandardGamepadButtonFrontBottomRight}},
 	{"manual", "Open manual", keys{ebiten.KeyF2}, pads{ebiten.StandardGamepadButtonRightTop}},
 	{"video", "Open video", keys{ebiten.KeyF3}, pads{ebiten.StandardGamepadButtonCenterLeft}},
+	{"pause", "Pause video preview", keys{ebiten.KeyF8}, pads{ebiten.StandardGamepadButtonLeftStick}},
 	{"flip", "Flip box", keys{ebiten.KeyF4}, pads{ebiten.StandardGamepadButtonRightLeft}},
 	{"rescan", "Rescan folders", keys{ebiten.KeyF5}, nil},
 	{"sort", "Change sort", keys{ebiten.KeyF6}, pads{ebiten.StandardGamepadButtonFrontTopLeft}},

@@ -37,6 +37,10 @@ func TestScanLayout(t *testing.T) {
 	mk("scummvm/old.zip", "")                    // zips are no longer games
 	mk("scummvm/Sam and Max.scummvm", "samnmax") // a file right in scummvm/ is named by itself
 	mk("dos/Doom/Doom.bat", "DOOM.EXE")
+	mk("scummvm/Broken Sword 2/Broken Sword 2.scummvm", "sword2:sword2")
+	mk("scummvm/Broken Sword 2/BS2.sqsh", "")
+	mk("dos/Dune 2/dune2.sqsh", "")
+	mk("dos/Tyrian.sqsh", "")
 	mk("snes/Super_Mario_World.sfc", "")
 	mk("snes/readme.txt", "")
 	flat := t.TempDir() // a game folder without the layout
@@ -68,8 +72,17 @@ func TestScanLayout(t *testing.T) {
 	if g := got["Sam and Max"]; g.GameID != "samnmax" || g.Path != filepath.Join(root, "scummvm") {
 		t.Errorf("sam: %+v", g)
 	}
-	if len(l.Games) != 6 {
-		t.Fatalf("want 6 games, got %+v", l.Games)
+	if g := got["Broken Sword 2"]; g.Source != FromArchive || g.GameID != "sword2:sword2" || g.Path != filepath.Join(root, "scummvm/Broken Sword 2/BS2.sqsh") {
+		t.Errorf("sqsh in a .scummvm folder: %+v", g)
+	}
+	if g := got["Dune 2"]; g.Sys() != DOS || g.Source != FromArchive || g.Group != "" {
+		t.Errorf("dos folder with a sqsh: %+v", g)
+	}
+	if g := got["Tyrian"]; g.Sys() != DOS || g.Source != FromArchive {
+		t.Errorf("dos sqsh: %+v", g)
+	}
+	if len(l.Games) != 9 {
+		t.Fatalf("want 9 games, got %+v", l.Games)
 	}
 
 	// Favorites and play times survive a rescan.

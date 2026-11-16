@@ -4,8 +4,6 @@ package scummvm
 
 import (
 	"bufio"
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -111,40 +109,6 @@ func FindDOSBox(override string) (string, error) {
 // game folder (the core detects the game from that folder) or a .scummvm file naming a target.
 func RetroArchCommand(bin, core, content string, extra ...string) *exec.Cmd {
 	return exec.Command(bin, append(append([]string{"-L", core}, extra...), content)...)
-}
-
-// Target is a game already configured in scummvm.ini.
-type Target struct {
-	Name        string
-	Description string `json:"description"`
-	EngineID    string `json:"engineId"`
-	GameID      string `json:"gameId"`
-}
-
-// Targets lists scummvm.ini targets via --list-targets-json.
-func Targets(bin string) ([]Target, error) {
-	out, err := exec.Command(bin, "--list-targets-json").Output()
-	if err != nil {
-		return nil, fmt.Errorf("scummvm --list-targets-json: %w", err)
-	}
-	return parseTargets(out)
-}
-
-func parseTargets(out []byte) ([]Target, error) {
-	// scummvm may print notices (e.g. "Default config file created") before the JSON.
-	if i := bytes.IndexByte(out, '{'); i > 0 {
-		out = out[i:]
-	}
-	var m map[string]Target
-	if err := json.Unmarshal(out, &m); err != nil {
-		return nil, fmt.Errorf("parse targets: %w", err)
-	}
-	ts := make([]Target, 0, len(m))
-	for name, t := range m {
-		t.Name = name
-		ts = append(ts, t)
-	}
-	return ts, nil
 }
 
 // Match is one row of `scummvm --detect` output.

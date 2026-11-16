@@ -56,6 +56,11 @@ func (a *app) paneRect() (x, y, w, h float64, ok bool) {
 func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 	p, pad := a.th.Pane, a.px(a.th.Pad)
 	size := a.px(p.Size)
+	if p.Size <= 1 { // a share of the window
+		if size = p.Size * float64(a.w); p.Position == theme.PaneBottom {
+			size = p.Size * float64(a.h)
+		}
+	}
 	switch p.Position {
 	case theme.PaneRight, theme.PaneLeft:
 		if float64(a.w) < size*2.5 {
@@ -132,16 +137,28 @@ func (a *app) drawPane(dst *ebiten.Image) {
 		switch v := a.previewImg(g.ID); {
 		case v != nil:
 			show(v)
+			if a.pvPaused { // two bars, bottom left
+				s := a.px(16)
+				bx, by := fx+pad+a.px(8), fy+fh-pad-a.px(8)-s
+				fillRound(dst, bx-a.px(6), by-a.px(6), s+a.px(12), s+a.px(12), a.px(6), dim(black, 0xa0))
+				vector.FillRect(dst, float32(bx), float32(by), float32(s*0.35), float32(s), th.Text, false)
+				vector.FillRect(dst, float32(bx+s*0.65), float32(by), float32(s*0.35), float32(s), th.Text, false)
+			}
 			return
 		case b.mix != nil:
 			show(b.mix)
 			return
+		case b.shot != nil:
+			show(b.shot)
+			return
+		case !b.extrasDone && !isFolder(g):
+			return // its mix image or screenshot may still be loading: an empty frame, not a flash of the cover
 		}
 		cover := a.coverImg(g)
 		cw, ch := fit(cover, fw-2*pad, fh-2*pad)
 		sw, gap := 0.0, a.px(6)
 		if b.spine != nil {
-			sw = ch * th.Shelf.SpineW / th.Shelf.BoxH
+			sw = ch * aspect(b.spine.Bounds()) // its own shape, not the theme's slot
 			if k := (fw - 2*pad) / (cw + sw + gap); k < 1 {
 				cw, ch, sw = cw*k, ch*k, sw*k
 			}
@@ -209,7 +226,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			}
 			sub := []string{sourceLabel(g)}
 			if isFolder(g) {
-				sub = append(sub, fmt.Sprintf("%d games", len(filter(a.lib.Games, "", a.system, g.Group, ""))))
+				sub = append(sub, fmt.Sprintf("%d games", a.folderCount(g.Group)))
 			} else {
 				for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
 					if s != "" {
@@ -219,6 +236,13 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			}
 			if fits(textH) {
 				a.drawText(dst, strings.Join(sub, "  ·  "), f, x, y, th.Accent)
+				fh := a.px(th.Pane.TextSz * 1.05) // where the game is from, as flags at the right
+				fx := x + w
+				for _, r := range slices.Backward(regions(g.Name)) {
+					fx -= fh * 1.5
+					drawFlag(dst, r, fx, y+a.px(2), fh*1.5, fh)
+					fx -= a.px(6)
+				}
 			}
 			y += textH + a.px(4)
 			// the score as five stars (it is out of 20), and the age rating beside them
@@ -275,7 +299,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			for _, m := range []struct {
 				label string
 				have  bool
-			}{{"F2 Manual", gi.manual != ""}, {"F3 Video", gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
+			}{{hint("manual") + " Manual", gi.manual != ""}, {hint("video") + " Video", gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
 				tw, _ := measure(m.label, a.small)
 				if cx > x && cx+tw+a.px(18) > x+w { // next row
 					cx, y = x, y+rowH+gap

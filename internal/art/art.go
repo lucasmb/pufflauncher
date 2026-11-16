@@ -6,9 +6,11 @@
 package art
 
 import (
+	"fmt"
+	"hash/fnv"
 	"image"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,4 +133,40 @@ func Decode(path string, maxH int) (image.Image, error) {
 	dst := image.NewRGBA(image.Rect(0, 0, w, maxH))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
 	return dst, nil
+}
+
+// Thumb is Decode with the shrunk image kept in cacheDir, so a big cover (or one on a slow
+// network folder) is read and scaled once, not every time its box scrolls into view. The
+// cached copy is tied to the file's size and date; maxH is rounded up to a step of 128, so
+// resizing the window makes few sizes.
+// shortcut: thumbnails of deleted or replaced art are never removed; clear cacheDir if it grows too big.
+func Thumb(path string, maxH int, cacheDir string) (image.Image, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	maxH = (maxH + 127) &^ 127
+	if cacheDir == "" || st.Size() < 128<<10 { // small files are quick as they are
+		return Decode(path, maxH)
+	}
+	h := fnv.New64a()
+	fmt.Fprintf(h, "%s|%d|%d|%d", path, st.Size(), st.ModTime().UnixNano(), maxH)
+	tp := filepath.Join(cacheDir, fmt.Sprintf("%016x.png", h.Sum64()))
+	if img, err := Decode(tp, 0); err == nil {
+		return img, nil
+	}
+	img, err := Decode(path, maxH)
+	if err != nil {
+		return nil, err
+	}
+	// best effort: without the cached copy it is just decoded again next time
+	if os.MkdirAll(cacheDir, 0o755) == nil {
+		if f, err := os.CreateTemp(cacheDir, "tmp-*"); err == nil {
+			enc := png.Encoder{CompressionLevel: png.BestSpeed}
+			if err := enc.Encode(f, img); f.Close() != nil || err != nil || os.Rename(f.Name(), tp) != nil {
+				os.Remove(f.Name())
+			}
+		}
+	}
+	return img, nil
 }

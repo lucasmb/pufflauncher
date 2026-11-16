@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,7 +59,9 @@ type app struct {
 	sel     int            // index into shown
 	scroll  float64
 	cols    int
-	boxK    float64 // shelf box scale from fitShelf
+	boxK    float64        // shelf box scale from fitShelf
+	thName  string         // theme loaded, see themeName
+	folderN map[string]int // games per folder of the open system, see folderCount
 	// carousel layout: see carousel.go
 	carPos, carTarget float64
 	carSlot           float64 // screen distance between the front box and the next, for dragging
@@ -67,6 +70,7 @@ type app struct {
 	// mouse
 	wheelX, wheelY float64
 	cursor         [2]int
+	hoverAt        time.Time     // when the mouse last moved over the shelves: a parked cursor stops hovering
 	press          *press        // left button held down on the main view
 	now            atomic.Uint64 // Update calls so far: the clock for art use
 	artBytes       int           // GPU memory held by art (see artBudget)
@@ -93,6 +97,10 @@ type app struct {
 	canvas          *ebiten.Image // offscreen target when post effects are on
 	fx              *ebiten.Shader
 	bgImg, plankImg *ebiten.Image
+	wood            *ebiten.Image // generated plank texture, and what it was drawn for (see woodImg)
+	woodFor         woodKey
+	lampImg         *ebiten.Image            // see lamp
+	decorImgs       []*ebiten.Image          // the theme's shelf decorations, nil where a shelf is bare
 	sysImgs         map[string]*ebiten.Image // systems page pictures by system; nil = theme has none
 	sounds          map[string]*audio.Player // UI blips, see sound.go
 	lastSel         selState                 // selection last frame, so moves play a blip
@@ -101,9 +109,10 @@ type app struct {
 	bgCur, bgPrev   *ebiten.Image // selected game's background art, and the one fading out
 	bgFade          float64       // 0..1 progress of the cross-fade from bgPrev to bgCur
 	// video preview: see preview.go
-	focusID string // game selected since focusAt
-	focusAt time.Time
-	pv      *preview
+	focusID  string // game selected since focusAt
+	focusAt  time.Time
+	pv       *preview
+	pvPaused bool // the preview on screen is paused; a new selection plays again
 	// the selected box turned over (flipT 0 front .. 1 back), and the launch animation
 	flipID     string // game the flip state belongs to; it resets when the selection moves
 	flipOn     bool
@@ -205,6 +214,7 @@ func (a *app) refilter() {
 	}
 	a.sel = min(a.sel, max(len(a.shown)-1, 0))
 	clear(a.open) // indexes changed
+	clear(a.folderN)
 	a.snapCarousel()
 }
 
@@ -227,9 +237,10 @@ func (a *app) reorder() {
 // applyTheme loads cfg.Theme with its font and images. Errors fall back to the
 // default theme and show in the status line. Caller holds a.mu (or is Run).
 func (a *app) applyTheme() {
-	th, err := theme.Load(a.cfg.Theme, a.cfg.ThemeSearchDirs(), a.aspect)
+	a.thName = a.themeName()
+	th, err := theme.Load(a.thName, a.cfg.ThemeSearchDirs(), a.aspect)
 	if err != nil {
-		slog.Warn("theme", "name", a.cfg.Theme, "err", err)
+		slog.Warn("theme", "name", a.thName, "err", err)
 		a.status = err.Error()
 	}
 	src := a.fontSrc
@@ -254,10 +265,14 @@ func (a *app) applyTheme() {
 			img.Deallocate()
 		}
 	}
-	for _, img := range a.sysImgs {
+	for _, img := range append(slices.Collect(maps.Values(a.sysImgs)), a.decorImgs...) {
 		if img != nil {
 			img.Deallocate()
 		}
+	}
+	a.decorImgs = nil
+	for _, p := range th.Shelf.Decor {
+		a.decorImgs = append(a.decorImgs, a.themeImage(p))
 	}
 	a.sysImgs = nil
 	a.bgImg, a.plankImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank)
@@ -414,6 +429,10 @@ func (a *app) Update() error {
 	}
 	if pressed("video") {
 		a.openMedia("video")
+	}
+	if pressed("pause") && a.pv != nil {
+		a.pvPaused = !a.pvPaused
+		a.pv.pause(a.pvPaused)
 	}
 	if pressed("flip") && a.th.Box.Flip && n > 0 && !isFolder(a.gameAt(a.shown[a.sel])) {
 		a.flipOn = !a.flipOn
@@ -654,7 +673,7 @@ func wrap(s string, f text.Face, w float64, maxLines int) []string {
 	var lines []string
 	cur := ""
 	fits := func(t string) bool { tw, _ := text.Measure(t, f, 0); return tw <= w }
-	for _, word := range strings.Fields(s) {
+	for word := range strings.FieldsSeq(s) {
 		next := strings.TrimSpace(cur + " " + word)
 		if fits(next) || cur == "" {
 			cur = next

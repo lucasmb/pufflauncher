@@ -43,10 +43,3 @@ func TestDetectWideDescription(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }
-
-func TestParseTargets(t *testing.T) {
-	ts, err := parseTargets([]byte("Default config file created\n" + `{"comi-es":{"description":"The Curse of Monkey Island","engineId":"scumm","gameId":"comi"}}`))
-	if err != nil || len(ts) != 1 || ts[0].Name != "comi-es" || ts[0].GameID != "comi" {
-		t.Fatalf("got %+v, %v", ts, err)
-	}
-}

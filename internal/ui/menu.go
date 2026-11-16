@@ -113,6 +113,22 @@ func (a *app) menuPages() []page {
 			c.Theme = themes[(cur+d+len(themes))%len(themes)]
 			a.applyTheme() // live preview behind the menu
 		}},
+	}
+	if sys := a.system; sys != "" { // while a system is open: its own theme
+		opts := append([]string{""}, themes...)
+		own := c.SystemThemes[sys]
+		rows = append(rows, row{label: "Theme for " + label(sys), value: "‹ " + cmp.Or(own, "same as above") + " ›",
+			hint: "←→: give this system its own theme, kept for next time", step: func(d int) {
+				if c.SystemThemes == nil {
+					c.SystemThemes = map[string]string{}
+				}
+				if c.SystemThemes[sys] = cycle(opts, own, d); c.SystemThemes[sys] == "" {
+					delete(c.SystemThemes, sys)
+				}
+				a.applyTheme()
+			}})
+	}
+	rows = append(rows, []row{
 		{label: "Start fullscreen", value: onOff[c.Fullscreen], ok: func() {
 			c.Fullscreen = !c.Fullscreen
 			ebiten.SetFullscreen(c.Fullscreen)
@@ -134,7 +150,7 @@ func (a *app) menuPages() []page {
 				}
 				return nil
 			}},
-	}
+	}...)
 	pages := []page{{"Appearance", rows}, {"Controls", a.controlRows()}}
 
 	rows = a.dirRows("Game folders (each holds scummvm/, dos/, snes/, psx/… as in ES-DE)", &c.GameDirs, true)

@@ -148,11 +148,28 @@ func pickText(ts []ssText, byRegion bool, prefs []string) string {
 	return ""
 }
 
+// ssDOS and ssWindows are ScreenScraper's PC systems, which have better art for most
+// ScummVM games than its ScummVM system.
+const ssDOS, ssWindows = 135, 138
+
 func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error) {
 	sys := library.SystemOf(g.Sys()).SSID
 	if sys == 0 {
 		return Result{}, ErrNotFound // a system ScreenScraper doesn't have
 	}
+	if g.Sys() != library.ScummVM {
+		return s.find(ctx, g, sys)
+	}
+	for _, id := range []int{ssDOS, ssWindows, sys} {
+		if r, err := s.find(ctx, g, id); !errors.Is(err, ErrNotFound) {
+			return r, err
+		}
+	}
+	return Result{}, ErrNotFound
+}
+
+// find looks g up among ScreenScraper system sys's games.
+func (s *ScreenScraper) find(ctx context.Context, g library.Game, sys int) (Result, error) {
 	q := url.Values{
 		"devid": {s.DevID}, "devpassword": {s.DevPassword}, "softname": {"pufflauncher"},
 		"output": {"json"}, "systemeid": {strconv.Itoa(sys)},

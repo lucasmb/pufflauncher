@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"regexp"
 	"slices"
 	"strconv"
@@ -58,6 +59,33 @@ func (a *app) mediumFor(g library.Game) string {
 	in := a.infoFor(g).info
 	return mediumOf(g.Name, in.Support, in.Year)
 }
+
+// boxShape tells what case a cover came in from its proportions: "portrait" (DVD case,
+// Mega Drive, big-box PC), "square" (CD jewel case) or "landscape" (SNES, N64).
+func boxShape(aspect float64) string {
+	switch {
+	case aspect > 1.25:
+		return "landscape"
+	case aspect > 0.9:
+		return "square"
+	}
+	return "portrait"
+}
+
+// shelfSize is how big a box of that shape stands on a shelf: portrait boxes fill the theme's
+// box, the others keep its width and are shorter, so no box grows past the theme's size.
+func shelfSize(shape string, bw, bh float64) (w, h float64) {
+	switch shape {
+	case "landscape":
+		return bw, min(bw*bw/bh, bh) // the portrait box laid on its side, fitted to the width
+	case "square":
+		return bw, min(bw, bh)
+	}
+	return bw, bh
+}
+
+// aspect is b's width over its height.
+func aspect(b image.Rectangle) float64 { return float64(b.Dx()) / float64(max(b.Dy(), 1)) }
 
 var mediumLabels = map[string]string{"cd": "CD", "floppy": "Floppy disk", "cartridge": "Cartridge"}
 

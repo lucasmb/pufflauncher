@@ -33,6 +33,9 @@ func (a *app) updateMouse() {
 			a.ensureVisible()
 		}
 	}
+	if a.cursorMoved() {
+		a.hoverAt = time.Now()
+	}
 	cx, cy := ebiten.CursorPosition()
 	switch {
 	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft):
