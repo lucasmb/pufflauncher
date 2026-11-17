@@ -24,6 +24,7 @@ const (
 	Spines   = "spines"   // boxes on shelves showing spines; the selected one turns to show its cover
 	Fronts   = "fronts"   // box fronts facing out on shelves
 	Carousel = "carousel" // one endless ring of boxes in perspective, turning to the selected one
+	Rows     = "list"     // one game per row, a thumbnail and the name; zoom grows the text
 )
 
 type Theme struct {
@@ -35,6 +36,7 @@ type Theme struct {
 	SmallSize float64 `toml:"small_size"`
 	Caption   float64 `toml:"caption_size"` // the selected game's name under shelves and the carousel
 	Pad       float64 `toml:"padding"`
+	Zoom      float64 `toml:"zoom"` // 0..1 size of the games in the library: 0 as the theme sizes them, 1 three to a row; the user's setting wins
 
 	Colors  `toml:"colors"`
 	Tiles   `toml:"grid"`
@@ -81,6 +83,7 @@ type Systems struct {
 	Layout string   `toml:"layout"` // see SysLayouts
 	Show   []string `toml:"show"`   // any of SysShow, in display order
 	Image  string   `toml:"image"`  // per-system picture in the theme folder; {system} is its folder name
+	Logo   bool     `toml:"logo"`   // the system's logo from ScreenScraper, once downloaded, in place of image (and the label)
 	ItemW  float64  `toml:"item_width"`
 	ItemH  float64  `toml:"item_height"`
 	Gap    float64  `toml:"gap"`
@@ -132,6 +135,8 @@ type Box struct {
 	Launch     string  `toml:"launch"`      // what the box does when its game starts: see Launches
 	LaunchTime float64 `toml:"launch_time"` // seconds the launch animation takes (0..5)
 	Media      string  `toml:"media"`       // what "open" slides into the drive: see BoxMedia
+	Depth      float64 `toml:"depth"`       // fronts layout: boxes are solid, this deep (a share of their width, 0..0.5), their sides turned to the middle of the shelf; 0 = flat
+	Gloss      float64 `toml:"gloss"`       // 0..1 shine of light on box fronts and spines, like a glossy print
 }
 
 // BoxMedia: auto picks each game's from its name and scraped year (and uses its scraped disc
@@ -159,8 +164,13 @@ type Shelf struct {
 	Gap        float64 `toml:"gap"`
 	PlankH     float64 `toml:"plank_height"`
 	Lift       float64 `toml:"lift"`       // how far the selected box rises
+	RowGap     float64 `toml:"row_gap"`    // empty wall between one shelf's board and the boxes below it
 	Background string  `toml:"background"` // old name for [background] image, still read
 	Plank      string  `toml:"plank"`      // optional plank image, stretched along the shelf
+	// Decor are pictures standing on the shelves (a plant, a figure), one per shelf in turn,
+	// at alternate ends; "" leaves that shelf bare. Each takes decor_width beside the boxes.
+	Decor  []string `toml:"decor"`
+	DecorW float64  `toml:"decor_width"`
 }
 
 // Back is what is drawn behind the games: the theme's own picture and/or the selected game's
@@ -198,11 +208,34 @@ var (
 // in a pane wider than tall (e.g. at the bottom) the art sits left of the text.
 type Pane struct {
 	Position string   `toml:"position"`   // right, left, bottom or none
-	Size     float64  `toml:"size"`       // width for left/right, height for bottom
+	Size     float64  `toml:"size"`       // width for left/right, height for bottom; 1 or less is a share of the window (0.33)
 	Sections []string `toml:"sections"`   // any of PaneSections, in display order
 	TitleSz  float64  `toml:"title_size"` // the game's name
 	TextSz   float64  `toml:"text_size"`  // everything else
+
+	Fill        bool    `toml:"fill"`         // right/left: the pane runs the window's full height, flush with its edge (bottom: its full width)
+	Radius      float64 `toml:"radius"`       // corner rounding; 0 = square (a filled pane is always square)
+	Border      float64 `toml:"border"`       // outline width; 0 = none
+	BorderColor Color   `toml:"border_color"` // unset = a faint accent
+	Shadow      float64 `toml:"shadow"`       // 0..1 strength of the soft shadow around the pane (a filled one: along its inner edge); 0 = none
+	Image       string  `toml:"image"`        // picture in the theme folder, stretched over the pane in place of the panel colour
+	SysImage    string  `toml:"system_image"` // the "system" section's picture; {system} is its folder name; unset = [systems] image
+	SysLogo     bool    `toml:"system_logo"`  // the "system" section shows the system's logo from ScreenScraper, once downloaded, before system_image
+	Art         PaneArt `toml:"art"`
 }
+
+// PaneArt is the frame of the pane's "art" section: the game's picture and its video.
+type PaneArt struct {
+	Height      float64 `toml:"height"`       // 0..1 share of the pane's height it may take
+	Fit         string  `toml:"fit"`          // contain (all of the picture, bars around it) or cover (fill the frame, cropped)
+	Radius      float64 `toml:"radius"`       // corner rounding of the frame
+	Border      float64 `toml:"border"`       // outline width; 0 = none
+	BorderColor Color   `toml:"border_color"` // unset = a faint accent
+	Bg          Color   `toml:"background"`   // behind the picture; unset = a dark veil
+}
+
+// PaneArtFits are the ways a picture fills the art frame.
+var PaneArtFits = []string{"contain", "cover"}
 
 // Pane positions and sections a theme can pick.
 const (
@@ -212,11 +245,12 @@ const (
 	PaneNone   = "none"
 )
 
-var PaneSections = []string{"art", "title", "details", "media", "description"}
+var PaneSections = []string{"system", "art", "title", "details", "media", "description"}
 
 type Effects struct {
 	Vignette  float64 `toml:"vignette"`  // 0..1 darkening of the corners
 	Scanlines float64 `toml:"scanlines"` // 0..1 CRT line strength
+	Glow      float64 `toml:"glow"`      // 0..1 soft lamp light in the accent colour on the wall behind shelves
 }
 
 // Color is an RGBA color written as "#rrggbb" or "#rrggbbaa" in TOML.
@@ -256,13 +290,14 @@ func Default() Theme {
 			PlankEdge: Color{0x8a, 0x5e, 0x3a, 0xff},
 		},
 		Tiles: Tiles{TileW: 200, TileH: 150, Gap: 16},
-		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 4, PlankH: 22, Lift: 18},
+		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 8, PlankH: 22, Lift: 18, RowGap: 18, DecorW: 110},
 		Back:  Back{Fit: "cover"},
 		Count: Count{Format: "{shown} / {total}", Position: "search"},
 		Box:   Box{Flip: true, Zoom: 1.06, Launch: "open", LaunchTime: 1.6, Media: "auto"},
 		Ring: Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d", Boxes: "solid",
 			Orientation: "horizontal", Position: "center"},
-		Pane: Pane{Position: PaneRight, Size: 340, Sections: slices.Clone(PaneSections), TitleSz: 24, TextSz: 15}, // clone: toml decodes into it in place
+		Pane: Pane{Position: PaneRight, Size: 0.33, Sections: slices.Clone(PaneSections), TitleSz: 24, TextSz: 15, // clone: toml decodes into it in place
+			Fill: true, Radius: 16, Shadow: 0.6, Art: PaneArt{Height: 0.4, Fit: "contain", Radius: 10}},
 		Systems: Systems{Layout: "list", Show: []string{"image", "label", "count"}, Image: "systems/{system}.png",
 			ItemW: 260, ItemH: 200, Gap: 20, Cards: true},
 	}
@@ -353,9 +388,9 @@ func decode(t *Theme, b []byte, where, aspect string) error {
 		}
 	}
 	switch t.Layout {
-	case Grid, Spines, Fronts, Carousel:
+	case Grid, Spines, Fronts, Carousel, Rows:
 	default:
-		return fmt.Errorf("%s/theme.toml: layout must be grid, spines, fronts or carousel, not %q", where, t.Layout)
+		return fmt.Errorf("%s/theme.toml: layout must be grid, list, spines, fronts or carousel, not %q", where, t.Layout)
 	}
 	if t.Back.Image == "" {
 		t.Back.Image = t.Shelf.Background
@@ -384,6 +419,9 @@ func decode(t *Theme, b []byte, where, aspect string) error {
 		!slices.Contains(BoxMedia, t.Box.Media) {
 		return fmt.Errorf("%s/theme.toml: box launch must be one of %v, media one of %v, zoom 1..2 and launch_time 0..5 seconds", where, Launches, BoxMedia)
 	}
+	if t.Box.Depth < 0 || t.Box.Depth > 0.5 || t.Box.Gloss < 0 || t.Box.Gloss > 1 {
+		return fmt.Errorf("%s/theme.toml: box depth must be 0..0.5 and gloss 0..1", where)
+	}
 	if t.Ring.Spacing < 5 || t.Ring.Spacing > 90 || t.Ring.Radius <= 0 {
 		return fmt.Errorf("%s/theme.toml: carousel spacing must be 5..90 degrees and radius above 0", where)
 	}
@@ -397,8 +435,18 @@ func decode(t *Theme, b []byte, where, aspect string) error {
 			return fmt.Errorf("%s/theme.toml: unknown pane section %q (use %v)", where, s, PaneSections)
 		}
 	}
+	if t.Shelf.DecorW <= 0 || t.Shelf.RowGap < 0 {
+		return fmt.Errorf("%s/theme.toml: shelf decor_width must be above 0 and row_gap 0 or more", where)
+	}
 	if t.Pane.Size <= 0 || t.Pane.TitleSz <= 0 || t.Pane.TextSz <= 0 || t.Caption <= 0 {
 		return fmt.Errorf("%s/theme.toml: pane size, title_size, text_size and caption_size must be above 0", where)
+	}
+	if p := t.Pane; p.Radius < 0 || p.Border < 0 || p.Shadow < 0 || p.Shadow > 1 || p.Art.Radius < 0 || p.Art.Border < 0 ||
+		p.Art.Height <= 0 || p.Art.Height > 1 || !slices.Contains(PaneArtFits, p.Art.Fit) {
+		return fmt.Errorf("%s/theme.toml: pane radius and border must be 0 or more, shadow 0..1, art height above 0 up to 1 and art fit one of %v", where, PaneArtFits)
+	}
+	if t.Zoom < 0 || t.Zoom > 1 {
+		return fmt.Errorf("%s/theme.toml: zoom must be 0..1", where)
 	}
 	if !slices.Contains(SysLayouts, t.Systems.Layout) || t.Systems.ItemW <= 0 || t.Systems.ItemH <= 0 || t.Systems.Gap < 0 {
 		return fmt.Errorf("%s/theme.toml: systems layout must be one of %v, item_width and item_height above 0", where, SysLayouts)

@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -92,14 +93,23 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 		}
 		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, o.Extra...), noop, nil
 	case sys == DOS:
-		start, err := dosStart(g.Path)
+		dir := g.Path
+		if g.Source == FromArchive {
+			// Extracted, never mounted: DOS games write saves and setup into their own folder.
+			d, err := l.extracted(g.Path, o.Progress)
+			if err != nil {
+				return nil, nil, err
+			}
+			dir = dosRoot(d)
+		}
+		start, err := dosStart(dir)
 		if err != nil {
 			return nil, nil, err
 		}
 		if o.Core != "" {
-			return scummvm.RetroArchCommand(o.RetroArch, o.Core, filepath.Join(g.Path, start), o.Extra...), noop, nil
+			return scummvm.RetroArchCommand(o.RetroArch, o.Core, filepath.Join(dir, start), o.Extra...), noop, nil
 		}
-		cmd, err := dosboxCommand(o.Program, g.Path, start, slices.Contains(o.Extra, "--fullscreen"))
+		cmd, err := dosboxCommand(o.Program, dir, start, slices.Contains(o.Extra, "--fullscreen"))
 		return cmd, noop, err
 	case sys != ScummVM && o.Core != "":
 		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, o.Extra...), noop, nil
@@ -168,11 +178,11 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 		return nil, nil, fmt.Errorf("no ScummVM game found inside %s", filepath.Base(g.Path))
 	}
 	m := ms[0]
-	g.GameID = m.GameID
+	g.GameID = cmp.Or(g.GameID, m.GameID) // a .scummvm file's id beats detection's guess
 	if g.Name == "" || g.Name == trimExt(g.Path) {
 		g.Name = m.Description
 	}
-	cmd, err := run(m.Path, m.GameID)
+	cmd, err := run(m.Path, g.GameID)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
@@ -238,6 +248,15 @@ func dosStart(dir string) (string, error) {
 		return bats[0], nil
 	}
 	return "", fmt.Errorf("can't tell how to start %s: add %s.bat naming the game's program, or a dosbox.conf whose [autoexec] runs it", filepath.Base(dir), game)
+}
+
+// dosRoot is the game folder in an extracted image: its root, or the one folder it wraps.
+func dosRoot(dir string) string {
+	es, _ := os.ReadDir(dir)
+	if len(es) == 1 && es[0].IsDir() {
+		return filepath.Join(dir, es[0].Name())
+	}
+	return dir
 }
 
 // dosboxCommand runs start (from dosStart) in the DOS game folder dir with DOSBox. The

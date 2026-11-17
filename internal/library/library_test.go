@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,10 @@ func TestScanLayout(t *testing.T) {
 	mk("scummvm/old.zip", "")                    // zips are no longer games
 	mk("scummvm/Sam and Max.scummvm", "samnmax") // a file right in scummvm/ is named by itself
 	mk("dos/Doom/Doom.bat", "DOOM.EXE")
+	mk("scummvm/Broken Sword 2/Broken Sword 2.scummvm", "sword2:sword2")
+	mk("scummvm/Broken Sword 2/BS2.sqsh", "")
+	mk("dos/Dune 2/dune2.sqsh", "")
+	mk("dos/Tyrian.sqsh", "")
 	mk("snes/Super_Mario_World.sfc", "")
 	mk("snes/readme.txt", "")
 	flat := t.TempDir() // a game folder without the layout
@@ -68,19 +73,51 @@ func TestScanLayout(t *testing.T) {
 	if g := got["Sam and Max"]; g.GameID != "samnmax" || g.Path != filepath.Join(root, "scummvm") {
 		t.Errorf("sam: %+v", g)
 	}
-	if len(l.Games) != 6 {
-		t.Fatalf("want 6 games, got %+v", l.Games)
+	if g := got["Broken Sword 2"]; g.Source != FromArchive || g.GameID != "sword2:sword2" || g.Path != filepath.Join(root, "scummvm/Broken Sword 2/BS2.sqsh") {
+		t.Errorf("sqsh in a .scummvm folder: %+v", g)
 	}
+	if g := got["Dune 2"]; g.Sys() != DOS || g.Source != FromArchive || g.Group != "" {
+		t.Errorf("dos folder with a sqsh: %+v", g)
+	}
+	if g := got["Tyrian"]; g.Sys() != DOS || g.Source != FromArchive {
+		t.Errorf("dos sqsh: %+v", g)
+	}
+	if len(l.Games) != 9 {
+		t.Fatalf("want 9 games, got %+v", l.Games)
+	}
+
+	// Scanning one system leaves the others alone, even when their folder is gone, and
+	// reports what it looks at.
+	os.Rename(filepath.Join(root, "snes"), filepath.Join(root, "snes-away"))
+	mk("dos/Keen/Keen.bat", "KEEN.EXE")
+	var looked []string
+	l.OnScan = func(p string) { looked = append(looked, filepath.Base(p)) }
+	if _, err := l.ScanSystem("", []string{root}, DOS); err != nil || len(l.Games) != 10 {
+		t.Fatalf("dos-only scan: %d games, err %v", len(l.Games), err)
+	}
+	for _, g := range l.Games {
+		if g.Missing || (g.Name == "Super Mario World" && g.ID == "") {
+			t.Errorf("dos-only scan touched %+v", g)
+		}
+	}
+	if !slices.Contains(looked, "Keen") || slices.Contains(looked, "Loom") {
+		t.Errorf("looked at %v", looked)
+	}
+	l.OnScan = nil
+	os.Rename(filepath.Join(root, "snes-away"), filepath.Join(root, "snes"))
+	os.RemoveAll(filepath.Join(root, "dos/Keen"))
+	l.Scan("", []string{root})
+	l.Games = slices.DeleteFunc(l.Games, func(g Game) bool { return g.Missing })
 
 	// Favorites and play times survive a rescan.
 	for i := range l.Games {
-		l.Games[i].Favorite, l.Games[i].LastPlayed = true, 42
+		l.Games[i].Favorite, l.Games[i].LastPlayed, l.Games[i].Stars = true, 42, 4
 	}
 	if _, err := l.Scan("", []string{root}); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range l.Games {
-		if !g.Favorite || g.LastPlayed != 42 {
+		if !g.Favorite || g.LastPlayed != 42 || g.Stars != 4 {
 			t.Errorf("lost user data on rescan: %+v", g)
 		}
 	}
@@ -141,7 +178,9 @@ func TestScanKeepsIDsAndMissingGames(t *testing.T) {
 
 func TestSNESGroups(t *testing.T) {
 	root := t.TempDir()
-	for _, p := range []string{"snes/Mario.sfc", "snes/translations/Zelda (ES).sfc", "snes/homebrew/deep/x/Demo.smc"} {
+	for _, p := range []string{"snes/Mario.sfc", "snes/translations/Zelda (ES).sfc", "snes/homebrew/deep/x/Demo.smc",
+		"snes/bios/bios.sfc", "snes/BIOS/x/b.smc", "dos/BIOS/run.bat"} { // BIOS folders are not games
+
 		os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
 		os.WriteFile(filepath.Join(root, p), nil, 0o644)
 	}

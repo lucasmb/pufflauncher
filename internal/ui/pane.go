@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"image"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,10 +35,49 @@ func (a *app) infoFor(g library.Game) *gameInfo {
 	if gi := a.infos[g.ID]; gi != nil {
 		return gi
 	}
-	dir := scrape.Dir(a.lib.CacheDir)
-	gi := &gameInfo{info: scrape.LoadInfo(dir, g), manual: scrape.Media(dir, g, "manual"), video: scrape.Media(dir, g, "video")}
+	gi := loadInfo(a.mediaDir(), g)
 	a.infos[g.ID] = gi
 	return gi
+}
+
+func loadInfo(dir string, g library.Game) *gameInfo {
+	return &gameInfo{info: scrape.LoadInfo(dir, g), manual: scrape.Media(dir, g, "manual"), video: scrape.Media(dir, g, "video")}
+}
+
+// loadInfos reads, in the background, the info of the open system's games that isn't loaded
+// yet, then sorts again: sorting by year, rating or genre needs every game's, and reading
+// them all over a network share would stall the window. Caller holds a.mu.
+func (a *app) loadInfos() {
+	var todo []library.Game
+	for _, g := range a.lib.Games {
+		if g.Sys() == a.system && !g.Missing && a.infos[g.ID] == nil {
+			todo = append(todo, g)
+		}
+	}
+	if len(todo) == 0 || a.infoLoading {
+		return
+	}
+	a.infoLoading = true
+	a.status = fmt.Sprintf("Reading info of %d games to sort them…", len(todo))
+	dir := a.mediaDir()
+	go func() {
+		got := map[string]*gameInfo{}
+		for _, g := range todo {
+			got[g.ID] = loadInfo(dir, g)
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.infoLoading = false
+		for id, gi := range got {
+			if a.infos[id] == nil {
+				a.infos[id] = gi
+			}
+		}
+		if needsInfo(a.sort) {
+			a.reorder()
+			a.status = "Sorted by " + sortNames[a.sort]
+		}
+	}()
 }
 
 // statusTop is where the status line starts; panes and shelves end above it.
@@ -56,10 +97,21 @@ func (a *app) paneRect() (x, y, w, h float64, ok bool) {
 func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 	p, pad := a.th.Pane, a.px(a.th.Pad)
 	size := a.px(p.Size)
+	if p.Size <= 1 { // a share of the window
+		if size = p.Size * float64(a.w); p.Position == theme.PaneBottom {
+			size = p.Size * float64(a.h)
+		}
+	}
 	switch p.Position {
 	case theme.PaneRight, theme.PaneLeft:
 		if float64(a.w) < size*2.5 {
 			return 0, 0, 0, 0, false
+		}
+		if p.Fill { // edge to edge, top to bottom
+			if p.Position == theme.PaneRight {
+				x = float64(a.w) - size
+			}
+			return x, 0, size, float64(a.h), true
 		}
 		x = pad
 		if p.Position == theme.PaneRight {
@@ -67,8 +119,11 @@ func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 		}
 		return x, a.gridTop(), size, a.statusTop() - a.gridTop(), true
 	case theme.PaneBottom:
-		if a.statusTop()-a.gridTop() < size*2.5 {
+		if a.statusTop()-a.gridTop() < size*2 { // 2, not 2.5: the default third of the height still fits
 			return 0, 0, 0, 0, false
+		}
+		if p.Fill {
+			return 0, a.statusTop() - size, float64(a.w), size, true // above the status line, which keeps the key help
 		}
 		return pad, a.statusTop() - size, float64(a.w) - 2*pad, size, true
 	}
@@ -94,6 +149,25 @@ func (a *app) content() (x0, x1 float64) {
 	return 0, x
 }
 
+// edgeShadow darkens the window just outside a filled pane's inner edge, fading away from
+// it, as if the pane stood above the games: k is its strength, 0..1.
+func (a *app) edgeShadow(dst *ebiten.Image, x, y, w, h, k float64) {
+	const bands = 14
+	step := a.px(2)
+	for i := range bands {
+		c := dim(black, uint8(110*k*math.Pow(1-float64(i)/bands, 2)))
+		d := float64(i) * step
+		switch {
+		case y > 0: // a bottom pane: the shadow rises above it
+			vector.FillRect(dst, float32(x), float32(y-d-step), float32(w), float32(step), c, false)
+		case x > 0: // right: the shadow falls to its left
+			vector.FillRect(dst, float32(x-d-step), float32(y), float32(step), float32(h), c, false)
+		default:
+			vector.FillRect(dst, float32(x+w+d), float32(y), float32(step), float32(h), c, false)
+		}
+	}
+}
+
 // drawPane shows the selected game's info, laid out by the theme's pane sections.
 func (a *app) drawPane(dst *ebiten.Image) {
 	px0, py0, pw, ph, ok := a.paneRect()
@@ -106,11 +180,27 @@ func (a *app) drawPane(dst *ebiten.Image) {
 	in := gi.info
 	b := a.artFor(g)
 	f := a.paneFace
-	radius := a.px(14)
-	fillRound(dst, px0+a.px(6), py0+a.px(8), pw, ph, radius, dim(black, 0x70)) // soft drop shadow
-	fillRound(dst, px0, py0, pw, ph, radius, dim(th.Panel, 0xf0))
-	strokeRound(dst, px0, py0, pw, ph, radius, a.px(1), dim(th.Accent, 0x60))
+	radius, filled := a.px(th.Pane.Radius), th.Pane.Fill && !a.detail
+	if filled {
+		radius = 0
+		a.edgeShadow(dst, px0, py0, pw, ph, th.Pane.Shadow)
+	}
+	for i := 6.0; i >= 1 && th.Pane.Shadow > 0 && !filled; i-- { // soft shadow: stacked sheets, each wider and so fainter at its rim
+		o := a.px(i * 3)
+		fillRound(dst, px0-o, py0-o+a.px(6), pw+2*o, ph+2*o, radius+o, dim(black, uint8(38*th.Pane.Shadow)))
+	}
+	if a.paneImg != nil {
+		drawFace(dst, a.paneImg, px0, py0, pw, ph, 1)
+	} else {
+		fillRound(dst, px0, py0, pw, ph, radius, dim(th.Panel, 0xf0))
+	}
+	if bw := th.Pane.Border; bw > 0 && !filled {
+		strokeRound(dst, px0, py0, pw, ph, radius, a.px(bw), cmp.Or(th.Pane.BorderColor, dim(th.Accent, 0x60)))
+	}
 	inset := a.px(18)
+	if filled {
+		inset = a.px(26) // more air in a pane that meets the window's edges
+	}
 	x, y, w, bottom := px0+inset, py0+inset, pw-2*inset, py0+ph-inset
 	titleH, textH, headH := a.px(th.Pane.TitleSz*1.22), a.px(th.Pane.TextSz*1.5), a.px(th.SmallSize*1.6)
 	wide := pw > ph*1.2 // e.g. a bottom pane: art on the left, text beside it
@@ -118,7 +208,11 @@ func (a *app) drawPane(dst *ebiten.Image) {
 	// art fills a fixed frame, so the text below doesn't jump as the cover, mix image and video
 	// take turns: the video once it plays, else the mix image, else the cover with its spine.
 	art := func(fx, fy, fw, fh float64) {
-		fillRound(dst, fx, fy, fw, fh, a.px(10), dim(black, 0x70))
+		pa := th.Pane.Art
+		fillRound(dst, fx, fy, fw, fh, a.px(pa.Radius), cmp.Or(pa.Bg, dim(black, 0x70)))
+		if pa.Border > 0 { // drawn last, over the picture's edge
+			defer strokeRound(dst, fx, fy, fw, fh, a.px(pa.Radius), a.px(pa.Border), cmp.Or(pa.BorderColor, dim(th.Accent, 0x60)))
+		}
 		fit := func(img *ebiten.Image, maxW, maxH float64) (float64, float64) {
 			ib := img.Bounds()
 			k := min(maxW/float64(ib.Dx()), maxH/float64(ib.Dy()))
@@ -127,21 +221,37 @@ func (a *app) drawPane(dst *ebiten.Image) {
 		pad := a.px(8)
 		show := func(img *ebiten.Image) {
 			iw, ih := fit(img, fw-2*pad, fh-2*pad)
-			drawFace(dst, img, fx+(fw-iw)/2, fy+(fh-ih)/2, iw, ih, 1)
+			if pa.Fit == "cover" { // fill the frame edge to edge; what sticks out is cut off
+				k := max(fw/iw, fh/ih)
+				iw, ih = iw*k, ih*k
+			}
+			drawFace(dst.SubImage(rect(fx, fy, fx+fw, fy+fh)).(*ebiten.Image), img, fx+(fw-iw)/2, fy+(fh-ih)/2, iw, ih, 1)
 		}
 		switch v := a.previewImg(g.ID); {
 		case v != nil:
 			show(v)
+			if a.pvPaused { // two bars, bottom left
+				s := a.px(16)
+				bx, by := fx+pad+a.px(8), fy+fh-pad-a.px(8)-s
+				fillRound(dst, bx-a.px(6), by-a.px(6), s+a.px(12), s+a.px(12), a.px(6), dim(black, 0xa0))
+				vector.FillRect(dst, float32(bx), float32(by), float32(s*0.35), float32(s), th.Text, false)
+				vector.FillRect(dst, float32(bx+s*0.65), float32(by), float32(s*0.35), float32(s), th.Text, false)
+			}
 			return
 		case b.mix != nil:
 			show(b.mix)
 			return
+		case b.shot != nil:
+			show(b.shot)
+			return
+		case !b.extrasDone && !isFolder(g):
+			return // its mix image or screenshot may still be loading: an empty frame, not a flash of the cover
 		}
 		cover := a.coverImg(g)
 		cw, ch := fit(cover, fw-2*pad, fh-2*pad)
 		sw, gap := 0.0, a.px(6)
 		if b.spine != nil {
-			sw = ch * th.Shelf.SpineW / th.Shelf.BoxH
+			sw = ch * aspect(b.spine.Bounds()) // its own shape, not the theme's slot
 			if k := (fw - 2*pad) / (cw + sw + gap); k < 1 {
 				cw, ch, sw = cw*k, ch*k, sw*k
 			}
@@ -194,22 +304,74 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			continue
 		}
 		switch sec {
+		case "system": // which system this is: its picture, name, maker and year, and how many games
+			sys := cmp.Or(a.system, g.Sys())
+			si := a.sysInfo(sys)
+			img, logo := a.sysImageOf(sys, cmp.Or(th.Pane.SysImage, th.Systems.Image)), false
+			if l := a.sysLogo(sys); th.Pane.SysLogo && l != nil {
+				img, logo = l, true
+			}
+			hh, pillH := a.px(th.Pane.TextSz*2.8), a.px(th.SmallSize*1.75)
+			if logo {
+				hh = a.px(th.Pane.TextSz * 4.4) // the logo is the name: give it room to read
+			}
+			if !fits(hh) {
+				continue
+			}
+			tx := x
+			count := fmt.Sprintf("%d games", a.libTotal())
+			cw, _ := measure(count, a.small)
+			cw += a.px(18)
+			if img != nil {
+				iw, ih := fitIn(img, hh*2.2, hh)
+				if logo { // wide logos: up to half the header, beside the maker and year
+					iw, ih = fitIn(img, w*0.5, hh)
+				}
+				drawFace(dst, img, x, y+(hh-ih)/2, iw, ih, 1)
+				tx += iw + a.px(14)
+			}
+			if l := wrap(si.Label, f, x+w-tx-cw-a.px(10), 1); len(l) > 0 && !logo {
+				a.drawText(dst, l[0], f, tx, y+hh/2-textH*0.95, th.Text)
+			}
+			sub := si.Maker
+			if si.Year > 0 {
+				sub = strings.TrimPrefix(sub+"  ·  "+strconv.Itoa(si.Year), "  ·  ")
+			}
+			subY := y + hh/2 + a.px(3)
+			if logo {
+				subY = y + (hh-a.px(th.SmallSize*1.2))/2
+			}
+			a.drawText(dst, sub, a.small, tx, subY, th.Dim)
+			top := y
+			y += (hh - pillH) / 2
+			pill(x+w-cw, count, false)
+			y = top + hh + a.px(10)
+			vector.FillRect(dst, float32(x), float32(y), float32(w), float32(a.px(1)), dim(th.Accent, 0x40), false)
+			y += a.px(14)
 		case "art":
 			if !wide {
-				fh := min(w*0.72, (bottom-y)*0.4)
+				fh := min(w, (bottom-y)*th.Pane.Art.Height)
 				art(x, y, w, fh)
 				y += fh + a.px(16)
 			}
 		case "title":
-			for _, l := range wrap(g.Name, a.titleFace, w, 2) {
+			hx := 0.0 // a favorite's heart stands left of its name
+			if g.Favorite {
+				hx = a.titleFace.Size * 1.1
+			}
+			for i, l := range wrap(g.Name, a.titleFace, w-hx, 2) {
 				if fits(titleH) {
-					a.drawText(dst, l, a.titleFace, x, y, th.Text)
+					if i == 0 && g.Favorite {
+						hs := a.titleFace.Size * 0.8
+						drawHeart(dst, x, y+(titleH-hs)/2-a.px(2), hs, theme.Color{R: 0xe8, G: 0x3b, B: 0x5a, A: 0xff})
+					}
+					a.drawText(dst, l, a.titleFace, x+hx, y, th.Text)
 				}
 				y += titleH
 			}
-			sub := []string{sourceLabel(g)}
+			sub := []string{strings.TrimPrefix(sourceLabel(g), fav(g))} // the heart is by the name
 			if isFolder(g) {
-				sub = append(sub, fmt.Sprintf("%d games", len(filter(a.lib.Games, "", a.system, g.Group, ""))))
+				sub = append(sub, fmt.Sprintf("%d games", a.folderCount(g.Group)))
 			} else {
 				for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
 					if s != "" {
@@ -218,17 +380,41 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				}
 			}
 			if fits(textH) {
-				a.drawText(dst, strings.Join(sub, "  ·  "), f, x, y, th.Accent)
-			}
-			y += textH + a.px(4)
-			// the score as five stars (it is out of 20), and the age rating beside them
-			if sc, err := strconv.ParseFloat(in.Score, 64); (err == nil || in.Rating != "") && fits(textH) {
 				cx := x
+				for i, s := range sub { // chips: where it is from first, lit
+					cx += pill(cx, s, i == 0) + a.px(6)
+				}
+				fh := a.px(th.Pane.TextSz * 1.05) // where the game is from, as flags at the right
+				fx := x + w
+				for _, r := range slices.Backward(regions(g.Name)) {
+					fx -= fh * 1.5
+					drawFlag(dst, r, fx, y+a.px(2), fh*1.5, fh)
+					fx -= a.px(6)
+				}
+			}
+			y += textH + a.px(8)
+			// your own stars when you rated it (F9), else the scraped score as stars (it is out
+			// of 20); the scraped score as a number, and the age rating, beside them
+			sc, err := strconv.ParseFloat(in.Score, 64)
+			if (g.Stars > 0 || err == nil || in.Rating != "") && fits(textH) {
+				cx, s := x, a.px(th.Pane.TextSz*1.05)
+				if g.Stars > 0 || err == nil {
+					frac, on := min(sc/20, 1), th.Accent
+					if g.Stars > 0 {
+						frac, on = g.Stars/5, th.Text // yours: bright, so it reads apart from the scraped one
+					}
+					cx += stars(dst, cx, y+a.px(2), s, frac, on, dim(th.Text, 0x30)) + a.px(8)
+				}
+				var parts []string
+				if g.Stars > 0 {
+					parts = append(parts, "yours")
+				}
 				if err == nil {
-					s := a.px(th.Pane.TextSz * 1.05)
-					cx += stars(dst, cx, y+a.px(2), s, min(sc/20, 1), th.Accent, dim(th.Text, 0x30)) + a.px(8)
-					label := fmt.Sprintf("%.1f", sc/2)
-					a.drawText(dst, label, f, cx, y, th.Text)
+					parts = append(parts, fmt.Sprintf("%.1f", sc/2))
+				}
+				label := strings.Join(parts, " · ")
+				if label != "" {
+					a.drawText(dst, label, f, cx, y, th.Dim)
 					lw, _ := measure(label, f)
 					cx += lw + a.px(14)
 				}
@@ -275,7 +461,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			for _, m := range []struct {
 				label string
 				have  bool
-			}{{"F2 Manual", gi.manual != ""}, {"F3 Video", gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
+			}{{hint("manual") + " Manual", gi.manual != ""}, {hint("video") + " Video", gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
 				tw, _ := measure(m.label, a.small)
 				if cx > x && cx+tw+a.px(18) > x+w { // next row
 					cx, y = x, y+rowH+gap

@@ -44,9 +44,9 @@ func TestDetectWideDescription(t *testing.T) {
 	}
 }
 
-func TestParseTargets(t *testing.T) {
-	ts, err := parseTargets([]byte("Default config file created\n" + `{"comi-es":{"description":"The Curse of Monkey Island","engineId":"scumm","gameId":"comi"}}`))
-	if err != nil || len(ts) != 1 || ts[0].Name != "comi-es" || ts[0].GameID != "comi" {
-		t.Fatalf("got %+v, %v", ts, err)
+func TestParseTitles(t *testing.T) {
+	m := parseTitles([]byte("Game ID                        Full Title\n------ ------\nsword2:sword2                  Broken Sword II: The Smoking Mirror\n"))
+	if len(m) != 2 || m["sword2:sword2"] != "Broken Sword II: The Smoking Mirror" || m["sword2"] != m["sword2:sword2"] {
+		t.Fatalf("%v", m)
 	}
 }

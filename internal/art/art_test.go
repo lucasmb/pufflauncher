@@ -60,3 +60,26 @@ func TestIndexSeesNewFiles(t *testing.T) {
 		t.Fatal("cached listing missed a new file")
 	}
 }
+
+// A big image is shrunk once and then served from the cache folder.
+func TestThumb(t *testing.T) {
+	dir := t.TempDir()
+	src := image.NewRGBA(image.Rect(0, 0, 400, 600))
+	for i := range src.Pix { // noise, so the PNG is big enough to be worth caching
+		src.Pix[i] = uint8(i * 2654435761 >> 7)
+	}
+	p := filepath.Join(dir, "cover.png")
+	f, _ := os.Create(p)
+	png.Encode(f, src)
+	f.Close()
+	cache := filepath.Join(dir, "thumbs")
+	for range 2 {
+		img, err := Thumb(p, 100, cache)
+		if err != nil || img.Bounds().Dy() != 128 {
+			t.Fatalf("thumb: %v %v", err, img)
+		}
+	}
+	if ents, _ := os.ReadDir(cache); len(ents) != 1 {
+		t.Fatalf("%d files in the cache, want 1", len(ents))
+	}
+}

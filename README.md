@@ -73,7 +73,7 @@ bin/pufflauncher add ~/Games         # add a game folder, then scan it
 bin/pufflauncher scan                # rescan all game folders
 bin/pufflauncher list                # print the library
 bin/pufflauncher run <id>            # launch from the terminal (-extract: skip squashfuse)
-bin/pufflauncher scrape [-system snes] [provider]  # download only missing media (one system with -system)
+bin/pufflauncher scrape [-system snes] [-game ID] [-force] [provider]  # download missing media (-force: everything again, replacing it)
 bin/pufflauncher pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|game.zip>...
 bin/pufflauncher version             # print the version
 make help                            # test, race, vet, fmt-check, check, cross, pack, scrape, clean, bump
@@ -81,8 +81,8 @@ make help                            # test, race, vet, fmt-check, check, cross,
 
 **Keys:** arrows / D-pad move, Enter / A launches, type to search, Esc clears the search, then goes up out of a
 folder, then back to the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 changes the order (by name,
-favorites first, recently played; every start is by name), and F7 / R1 marks the selected game as a
-favorite (♥). F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
+year released, rating, genre, recently played; every start is by name), F7 / R1 marks the selected game as a
+favorite (♥; favorites always come first), and F9 gives it your own rating in half stars, 0.5 to 5 (rating sorts by them before the scraped score). F10 / F12 (or L2 on a pad) switch to the previous / next system without leaving the library. F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
 viewer. F1 / R2 (or a click on the pane) shows the selected game's info full screen. The pane on the right
 shows the selected game's cover, spine, info, and which media it has.
 
@@ -97,7 +97,7 @@ wheel move between rows, a click changes a setting (on `‹ value ›`, the side
 
 **Settings** (Tab / Start / right-click) open on a short list of sections: Appearance, Folders, Emulators,
 Scraping, and Media and scanning. Enter opens one, Esc goes back to the list, Tab saves and closes from
-anywhere. *Media and scanning* downloads media for every system or just one ("Download for ‹ … ›"). Scraping
+anywhere. *Media and scanning* downloads media, or rescans for games, for every system or just one ("System ‹ … ›"). Scraping
 only ever fetches what is still missing; `pufflauncher scrape -system snes` does the same from a terminal.
 
 **Scraping:** in settings, order the providers (←→ on a provider moves it), pick "Scrape with" (all in order,
@@ -153,8 +153,12 @@ stops asking ScreenScraper for the rest of the run, with a message saying why, w
 The API is documented at [screenscraper.fr/webapi2.php](https://www.screenscraper.fr/webapi2.php).
 
 **Log:** events (scans, launches, scrapes, errors) go to `pufflauncher.log` in the cache dir
-(`~/.cache/pufflauncher/` on Linux). `PUFFLAUNCHER_LOG=debug` also logs every web request. Everything is saved in the cache's `art` folder (`~/.cache/pufflauncher/art/` on Linux), named by
-the game's title without its version: `dig.png`, `dig-spine.png`, `dig-manual.pdf`, `dig-video.mp4`, `dig.json`.
+(`~/.cache/pufflauncher/` on Linux). `PUFFLAUNCHER_LOG=debug` also logs every web request. Everything is saved in Settings → Folders → Downloaded media (`media_dir`), by default the cache's `art`
+folder (`~/.cache/pufflauncher/art/` on Linux), named by
+the game's title without its version, laid out like your game folders: `scummvm/The Dig/cover.png`, `spine.png`,
+`manual.pdf`, `video.mp4`, `info.json`, and the system's logo as `scummvm/system-logo.png`. Media saved by older
+versions under flat names (`dig.png`, `dig-spine.png`, `dig.json`) is still read; `pufflauncher tidy-media` (`-n` to
+see first) moves it into the folders.
 
 **Themes:** see **[docs/THEMES.md](docs/THEMES.md)** for how to make one, with every setting. In short: copy a folder from `internal/theme/builtin/` to `~/.config/pufflauncher/themes/<name>/` and edit
 its `theme.toml`. Besides colors, fonts, images and the layout (`grid`, `spines`, `fronts` or `carousel`), the
@@ -248,14 +252,29 @@ from the release tag in CI. A build from an untagged checkout prints something l
 | `feat: …` / `feat(scope): …`                         | minor | v1.4.2 → v1.5.0 |
 | anything else (`fix:`, `chore:`, a merge commit…)    | patch | v1.4.2 → v1.4.3 |
 
-The first release is `v0.1.0`. The workflow then pushes the tag, builds on Linux and macOS (Windows release builds are off for now; `make cross` still makes one), and
-publishes a GitHub release with the binaries, `SHA256SUMS` and generated notes. With squash merges only the
-PR title counts, so give the PR title the right prefix.
+The first release is `v0.1.0`. The workflow then pushes the tag, builds on Linux and macOS (Windows release
+builds are off for now; `make cross` still makes one), and publishes a GitHub release with the binaries,
+`SHA256SUMS` and generated notes.
+
+What counts is the PR title (squash merge) or the commit messages (normal merge). A PR titled
+`feat: sounds and game folders` gives a minor bump; commits like `- Better themes` give only a patch.
+Run `make next-version` before merging to see what the release will be.
 
 The flow is: work on `dev` (or a feature branch), where CI builds and tests every push and PR, then merge into `main`.
 
-To tag by hand, run `make bump` (auto), or `make bump PART=minor` to force the level. Add `PUSH=1` to push
-the tag. If HEAD is already tagged, `bump` prints that tag and does nothing, so re-runs are safe.
+**Releasing a specific version or commit by hand.** A pushed `vX.Y.Z` tag releases the commit it points to:
+
+```sh
+make bump PART=minor              # tag HEAD with the next minor version and push it
+git tag v0.4.0 <commit> && git push origin v0.4.0   # or pick the version and commit yourself
+```
+
+Never keep tags only on your machine: the versions on GitHub are the real ones. To make local tags match
+GitHub (drops local-only tags): `git fetch --prune --prune-tags --force origin`.
+
+**Why `dev` shows an older version.** `git describe` only sees tags on the commit's own history, and release
+tags sit on the merge commits in `main`. Merge `main` back into `dev` after a release (`git merge origin/main`)
+and local builds show the new version.
 
 **Secrets:** to build the ScreenScraper developer ID into release binaries, set the repository secrets
 `SS_DEVID` and `SS_DEVPASSWORD`. Without them, releases build fine and users set the env vars instead.

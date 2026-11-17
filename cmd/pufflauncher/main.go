@@ -7,6 +7,7 @@
 //	pufflauncher list           list games
 //	pufflauncher scrape [-system NAME] [provider]  download missing box art, manuals, videos and info
 //	pufflauncher pack <src>...  convert game folders/archives to .sqsh images
+//	pufflauncher tidy-media [-n] [DIR]  move media saved the old flat way into <system>/<game>/ folders
 //	pufflauncher run [-extract] <id>
 //	pufflauncher version      print the version
 //
@@ -57,7 +58,7 @@ func run(args []string) error {
 	binFlag := fl.String("scummvm", "", "path to the scummvm binary (overrides config.toml)")
 	extract := fl.Bool("extract", false, "run: extract archives instead of mounting them")
 	fl.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [add <dir>... | scan | list | scrape [-system NAME] [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | version]")
+		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [add <dir>... | scan | list | scrape [-system NAME] [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | tidy-media [-n] [DIR] | version]")
 		fmt.Fprintln(os.Stderr, "config:", conf)
 	}
 	fl.Parse(args)
@@ -90,6 +91,7 @@ func run(args []string) error {
 		}
 	}
 	if fl.NArg() == 0 {
+		ui.Version = version
 		return ui.Run(lib, cfg, *binFlag)
 	}
 	findBin := func() (string, error) { return scummvm.Find(cmp.Or(*binFlag, cfg.ScummVM)) }
@@ -112,6 +114,7 @@ func run(args []string) error {
 		if err != nil { // DOS and SNES games scan without it
 			fmt.Fprintln(os.Stderr, "warning:", err, "(skipping ScummVM detection)")
 		}
+		lib.OnScan = func(p string) { slog.Debug("scan", "path", p) }
 		skipped, err := lib.Scan(bin, cfg.GameDirs)
 		if err != nil {
 			slog.Error("scan failed", "err", err)
@@ -126,13 +129,17 @@ func run(args []string) error {
 	case "scrape":
 		sf := flag.NewFlagSet("scrape", flag.ExitOnError)
 		sys := sf.String("system", "", "only games of this system (its folder name: scummvm, snes, psx…)")
+		force := sf.Bool("force", false, "download everything again, replacing what was downloaded before")
+		one := sf.String("game", "", "only this game (its id, see `list`)")
 		sf.Parse(rest)
 		if sf.NArg() > 0 { // `scrape <provider>` uses just that one this time
 			cfg.Scrapers.Use = sf.Arg(0)
 		}
 		games := lib.Games
-		if *sys != "" {
-			games = slices.DeleteFunc(slices.Clone(lib.Games), func(g library.Game) bool { return g.Sys() != *sys })
+		if *sys != "" || *one != "" {
+			games = slices.DeleteFunc(slices.Clone(lib.Games), func(g library.Game) bool {
+				return *sys != "" && g.Sys() != *sys || *one != "" && g.ID != *one
+			})
 		}
 		providers := scrape.Providers(cfg.Scrapers, cache)
 		if len(providers) == 0 {
@@ -141,7 +148,18 @@ func run(args []string) error {
 			}
 			return fmt.Errorf("can't scrape with %s: %s", cfg.Scrapers.Use, scrape.NotReady(cfg.Scrapers, cfg.Scrapers.Use))
 		}
-		found := scrape.Missing(context.Background(), games, cfg.AssetDirs, cache, providers, scrape.Want(cfg.Scrapers),
+		var systems []string
+		for _, g := range games {
+			if !slices.Contains(systems, g.Sys()) {
+				systems = append(systems, g.Sys())
+			}
+		}
+		if n, err := scrape.SystemLogos(context.Background(), providers, systems, scrape.Dir(cfg, cache)); err != nil {
+			fmt.Println("system logos:", err)
+		} else if n > 0 {
+			fmt.Printf("downloaded %d system logos\n", n)
+		}
+		found := scrape.Missing(context.Background(), games, cfg.AssetDirs, scrape.Dir(cfg, cache), providers, scrape.Want(cfg.Scrapers), *force, nil,
 			func(done, total int, g library.Game, err error) {
 				fmt.Printf("[%d/%d] %s", done, total, g.Name)
 				if err != nil {
@@ -149,8 +167,21 @@ func run(args []string) error {
 				}
 				fmt.Println()
 			})
-		fmt.Printf("found media for %d games, saved in %s\n", found, scrape.Dir(cache))
+		fmt.Printf("found media for %d games, saved in %s\n", found, scrape.Dir(cfg, cache))
 		return nil
+	case "tidy-media":
+		tf := flag.NewFlagSet("tidy-media", flag.ExitOnError)
+		dry := tf.Bool("n", false, "only say what would move")
+		tf.Parse(rest)
+		dir := cmp.Or(tf.Arg(0), scrape.Dir(cfg, cache))
+		r, err := scrape.Tidy(dir, lib.Games, *dry)
+		verb := "moved"
+		if *dry {
+			verb = "would move"
+		}
+		fmt.Printf("%s: %s %d files into game folders (%d also copied for another version), %d already there, %d left as they were\n",
+			dir, verb, r.Moved, r.Copied, r.Conflicts, r.LeftFlat)
+		return err
 	case "pack":
 		return packCmd(rest)
 	case "list":

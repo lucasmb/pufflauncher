@@ -2,13 +2,16 @@ package ui
 
 import (
 	"cmp"
+	"fmt"
 	"image"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
@@ -21,7 +24,9 @@ type hitRect struct {
 	x, y, w, h float64
 }
 
-func (a *app) shelf() bool { return a.th.Layout != theme.Grid }
+func (a *app) shelf() bool { return a.th.Layout != theme.Grid && !a.list() }
+
+func (a *app) list() bool { return a.th.Layout == theme.Rows }
 
 // captionScale enlarges the theme's caption_size for the selected game's name, so it stands out.
 const captionScale = 1.6
@@ -45,10 +50,13 @@ func (a *app) headroom() float64 {
 }
 
 func (a *app) rowH() float64 {
-	if !a.shelf() {
-		return a.px(a.th.TileH + a.th.Gap)
+	if a.list() {
+		return a.px(a.th.FontSize * a.boxK * 2.6)
 	}
-	return a.headroom() + a.px(a.box().BoxH+a.th.Shelf.PlankH+18)
+	if !a.shelf() {
+		return a.px(a.th.TileH*a.boxK + a.th.Gap)
+	}
+	return a.headroom() + a.px(a.box().BoxH+a.th.Shelf.PlankH+a.th.Shelf.RowGap)
 }
 
 // box is the theme's shelf box size, grown by boxK.
@@ -58,9 +66,18 @@ func (a *app) box() theme.Shelf {
 	return s
 }
 
+// zoom is the library zoom in use, 0..1: the user's from settings, else the theme's.
+func (a *app) zoom() float64 {
+	if a.cfg != nil && a.cfg.Zoom >= 0 {
+		return min(a.cfg.Zoom, 1)
+	}
+	return a.th.Zoom
+}
+
 // fitShelf grows shelf boxes (up to 2×) while the whole library still fits on screen, so a
 // small collection fills the shelves instead of leaving them empty. Based on the library size,
-// not the search results, so boxes don't jump while typing.
+// not the search results, so boxes don't jump while typing. Zoom then grows boxes and grid
+// tiles from there towards the biggest that still puts three on a row (and a row in the view).
 func (a *app) fitShelf() {
 	old := a.boxK
 	defer func() {
@@ -69,19 +86,32 @@ func (a *app) fitShelf() {
 		}
 	}()
 	a.boxK = 1
-	if !a.shelf() || a.carousel() {
+	if a.carousel() {
 		return
 	}
-	n, view := max(a.libTotal(), 1), a.gridBottom()-a.gridTop()
-	for i := 21; i <= 40; i++ { // 1.05× to 2× in 5% steps
+	n, view := max(a.libTotal()+len(a.folders), 1), a.gridBottom()-a.gridTop() // folders stand on the shelves too
+	for i := 21; i <= 40 && a.shelf(); i++ {                                   // 1.05× to 2× in 5% steps
 		prev := a.boxK
 		a.boxK = float64(i) / 20
 		cols := a.computeCols()
 		if float64((n+cols-1)/cols)*a.rowH() > view {
 			a.boxK = prev
-			return
+			break
 		}
 	}
+	z := a.zoom()
+	if z <= 0 {
+		return
+	}
+	if a.list() { // one column: zoom grows the text, up to 3×
+		a.boxK = 1 + 2*z
+		return
+	}
+	lo, hi := a.boxK, a.boxK
+	for a.boxK = lo + 0.05; a.boxK < 12 && a.computeCols() >= 3 && a.rowH() <= view; a.boxK += 0.05 {
+		hi = a.boxK
+	}
+	a.boxK = lo + (hi-lo)*z
 }
 
 // stepX is the horizontal distance between closed items.
@@ -92,7 +122,7 @@ func (a *app) stepX() float64 {
 	case theme.Fronts:
 		return a.px(a.box().BoxW + a.th.Shelf.Gap)
 	}
-	return a.px(a.th.TileW + a.th.Gap)
+	return a.px(a.th.TileW*a.boxK + a.th.Gap)
 }
 
 // openExtra is how much wider than a spine a turning box can get.
@@ -111,9 +141,20 @@ func (a *app) gap() float64 {
 	return a.px(a.th.Gap)
 }
 
+// decorW is the room every shelf keeps for its decoration, with the gap beside it; 0 without decor.
+func (a *app) decorW() float64 {
+	if !a.shelf() || a.carousel() || len(a.th.Shelf.Decor) == 0 {
+		return 0
+	}
+	return a.px(a.th.Shelf.DecorW*a.boxK) + a.gap()
+}
+
 func (a *app) computeCols() int {
+	if a.list() {
+		return 1
+	}
 	x0, x1 := a.content()
-	usable := x1 - x0 - a.px(a.th.Pad*2) - a.openExtra() + a.gap()
+	usable := x1 - x0 - a.px(a.th.Pad*2) - a.openExtra() + a.gap() - a.decorW()
 	return max(int(usable/a.stepX()), 1)
 }
 
@@ -235,6 +276,8 @@ func (a *app) Draw(screen *ebiten.Image) {
 		a.drawCarousel(canvas)
 	case a.shelf():
 		a.drawShelves(canvas)
+	case a.list():
+		a.drawList(canvas)
 	default:
 		a.drawGrid(canvas)
 	}
@@ -266,6 +309,14 @@ func (a *app) drawBackground(dst *ebiten.Image) {
 		}
 	default:
 		dst.Fill(th.Bg)
+	}
+	if g := th.Effects.Glow; g > 0 && a.shelf() && a.bgImg == nil { // a lamp over the shelves
+		x0, x1 := a.content()
+		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		op.GeoM.Scale((x1-x0)*1.3/lampSize, float64(a.h)*1.5/lampSize)
+		op.GeoM.Translate(x0-(x1-x0)*0.15, -float64(a.h)*0.55)
+		op.ColorScale.ScaleWithColor(dim(th.Accent, uint8(90*g)))
+		dst.DrawImage(a.lamp(), op)
 	}
 	if len(bg.GameArt) > 0 && len(a.shown) > 0 {
 		if img := a.artFor(a.gameAt(a.shown[a.sel])).bg; img != a.bgCur {
@@ -321,14 +372,15 @@ func drawFit(dst, img *ebiten.Image, fit string, alpha float32) {
 func (a *app) drawChrome(dst *ebiten.Image) {
 	th := a.th
 	pad := a.px(th.Pad)
-	vector.FillRect(dst, float32(pad), float32(pad), float32(float64(a.w)-2*pad), float32(a.px(th.FontSize*1.6)), th.Panel, false)
+	cx0, cx1 := a.content() // a full-height pane takes the window's side: the bars stay beside it
+	vector.FillRect(dst, float32(cx0+pad), float32(pad), float32(cx1-cx0-2*pad), float32(a.px(th.FontSize*1.6)), th.Panel, false)
 	q, col := a.query, th.Text
 	if q == "" {
 		q, col = strings.TrimSuffix(a.sysInfo(a.system).Label+" › "+a.group, " › ")+" · sorted by "+sortNames[a.sort]+" · type to search…", th.Dim
 	} else if (time.Now().UnixMilli()/500)%2 == 0 {
 		q += "|"
 	}
-	a.drawText(dst, q, a.font, pad+a.px(10), pad+a.px(th.FontSize*0.3), col)
+	a.drawText(dst, q, a.font, cx0+pad+a.px(10), pad+a.px(th.FontSize*0.3), col)
 	count := strings.NewReplacer("{shown}", strconv.Itoa(a.shownGames()), "{total}", strconv.Itoa(a.libTotal())).Replace(th.Count.Format)
 	cw, ch := measure(count, a.countFace)
 	countCol, where := cmp.Or(th.CountCol, th.Dim), th.Count.Position
@@ -336,7 +388,7 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 		where = "search" // grid has no caption
 	}
 	if where == "search" {
-		a.drawText(dst, count, a.countFace, float64(a.w)-pad-a.px(10)-cw, pad+(a.px(th.FontSize*1.6)-ch)/2, countCol)
+		a.drawText(dst, count, a.countFace, cx1-pad-a.px(10)-cw, pad+(a.px(th.FontSize*1.6)-ch)/2, countCol)
 	}
 
 	if a.shelf() && !a.detail && len(a.shown) > 0 {
@@ -371,24 +423,24 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 		flip = hint("flip") + "/middle-click: flip box   "
 	}
 	st := a.statusLine(hint("ok") + "/double-click: play   Arrows/wheel: move   " + hint("back") + ": clear search / back   " + flip +
-		hint("info") + "/click info: full info   " + hint("sort") + ": sort   " + hint("favorite") + ": favorite   " + hint("menu") + "/right-click: settings   " +
-		hint("manual") + ": manual   " + hint("video") + ": video   " + hint("rescan") + ": rescan folders   " + hint("fullscreen") + ": fullscreen")
-	stY, stW := float64(a.h)-a.px(th.SmallSize*1.7), float64(a.w)-2*pad
+		hint("info") + "/click info: full info   " + hint("prevsys") + "/" + hint("nextsys") + ": system   " + hint("sort") + ": sort   " + hint("favorite") + ": favorite   " + hint("menu") + "/right-click: settings   " +
+		hint("manual") + ": manual   " + hint("video") + ": video   " + hint("pause") + ": pause preview   " + hint("rescan") + ": rescan folders   " + hint("fullscreen") + ": fullscreen")
+	stY, stW := float64(a.h)-a.px(th.SmallSize*1.7), cx1-cx0-2*pad
 	if where == "status" {
-		a.drawText(dst, count, a.countFace, float64(a.w)-pad-cw, stY+a.px(th.SmallSize)*1.2-ch, countCol) // bottom-aligned with the status text
+		a.drawText(dst, count, a.countFace, cx1-pad-cw, stY+a.px(th.SmallSize)*1.2-ch, countCol) // bottom-aligned with the status text
 		stW -= cw + a.px(16)
 	}
 	if w, _ := measure(st, a.small); w > stW { // wrap would also squash the hint line's spacing, so only when needed
 		st = strings.Join(wrap(st, a.small, stW, 1), "")
 	}
-	a.drawText(dst, st, a.small, pad, stY, th.Dim)
+	a.drawText(dst, st, a.small, cx0+pad, stY, th.Dim)
 }
 
 func (a *app) drawGrid(dst *ebiten.Image) {
 	th := a.th
 	cx0, cx1 := a.content()
 	clip := dst.SubImage(rect(cx0, a.gridTop()-a.px(4), cx1, a.gridBottom())).(*ebiten.Image)
-	tw, tht := a.px(th.TileW), a.px(th.TileH)
+	tw, tht := a.px(th.TileW*a.boxK), a.px(th.TileH*a.boxK)
 	used := float64(a.cols)*a.stepX() - a.gap()
 	left := cx0 + (cx1-cx0-used)/2
 	for i, gi := range a.shown {
@@ -412,9 +464,52 @@ func (a *app) drawGrid(dst *ebiten.Image) {
 			a.drawText(clip, line, a.font, x+a.px(10), y+a.px(12)+float64(li)*lineH, th.Text)
 		}
 		a.drawText(clip, sourceLabel(g), a.small, x+a.px(10), y+tht-a.px(th.SmallSize*1.8), th.Dim)
+		if isFolder(g) { // a big folder filling the tile's free space under the name
+			fs := min(tht*0.45, tw*0.4)
+			drawFolder(clip, x+tw-a.px(12)-fs*1.25, y+tht-a.px(12)-fs, fs*1.25, fs, th.Accent)
+		}
+	}
+}
+
+// drawList draws one entry per row: its cover (or a folder), its name and, at the right,
+// where it is from (a folder: how many games it holds).
+func (a *app) drawList(dst *ebiten.Image) {
+	th := a.th
+	cx0, cx1 := a.content()
+	clip := dst.SubImage(rect(cx0, a.gridTop()-a.px(4), cx1, a.gridBottom())).(*ebiten.Image)
+	x, w, rh := cx0+a.px(th.Pad), cx1-cx0-a.px(th.Pad*2), a.rowH()
+	h, r, in := rh-a.px(4), a.px(8), a.px(6)
+	f := &text.GoTextFace{Source: a.font.Source, Size: a.px(th.FontSize * a.boxK)}
+	for i, gi := range a.shown {
+		y := a.gridTop() + float64(i)*rh - a.scroll
+		if y+rh < a.gridTop() || y > a.gridBottom() {
+			continue
+		}
+		a.rects = append(a.rects, hitRect{i: i, x: x, y: y, w: w, h: h})
+		g := a.gameAt(gi)
+		if i == a.sel {
+			fillRound(clip, x, y, w, h, r, th.TileSel)
+			strokeRound(clip, x, y, w, h, r, a.px(2), th.Accent)
+		} else if i%2 == 1 {
+			fillRound(clip, x, y, w, h, r, dim(th.Tile, 0x90)) // zebra rows keep long lists readable
+		}
+		side := h - 2*in // the picture's square
 		if isFolder(g) {
-			fs := a.px(th.SmallSize * 1.6)
-			drawFolder(clip, x+tw-a.px(10)-fs*1.25, y+tht-a.px(10)-fs, fs*1.25, fs, th.Accent)
+			drawFolder(clip, x+in, y+in+side*0.1, side, side*0.8, th.Accent)
+		} else if img := a.coverImg(g); img != nil {
+			iw, ih := fitIn(img, side, side)
+			drawFace(clip, img, x+in+(side-iw)/2, y+in+(side-ih)/2, iw, ih, 1)
+		}
+		label := sourceLabel(g)
+		if isFolder(g) {
+			label = fmt.Sprintf("%d games", a.folderCount(g.Group))
+		}
+		lw, lh := measure(label, a.small)
+		a.drawText(clip, label, a.small, x+w-a.px(12)-lw, y+(h-lh)/2, th.Dim)
+		tx := x + in + side + a.px(12)
+		if l := wrap(g.Name, f, x+w-a.px(28)-lw-tx, 1); len(l) > 0 {
+			_, nh := measure(l[0], f)
+			a.drawText(clip, l[0], f, tx, y+(h-nh)/2, th.Text)
 		}
 	}
 }
@@ -424,11 +519,19 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 	cx0, cx1 := a.content()
 	clip := dst.SubImage(rect(cx0, a.gridTop()-a.px(4), cx1, a.gridBottom())).(*ebiten.Image)
 	bw, bh, sw := a.px(s.BoxW), a.px(s.BoxH), a.px(s.SpineW)
-	capacity := float64(a.cols)*a.stepX() - a.gap() + a.openExtra()
+	capacity := float64(a.cols)*a.stepX() - a.gap() + a.openExtra() + a.decorW()
 	left := cx0 + (cx1-cx0-capacity)/2
+	dw := a.decorW() - a.gap()
 	rows := (len(a.shown) + a.cols - 1) / a.cols
 	// Keep drawing empty planks to the bottom of the view, so it reads as a bookcase.
 	shelves := max(rows, int(math.Ceil((a.gridBottom()-a.gridTop()+a.scroll)/a.rowH())))
+	hx, hy := -1.0, -1.0 // the mouse, while it is in use: the box under it stirs
+	if time.Since(a.hoverAt) < 3*time.Second {
+		cx, cy := ebiten.CursorPosition()
+		hx, hy = float64(cx), float64(cy)
+	}
+	pulse := 0.85 + 0.15*math.Sin(float64(time.Now().UnixMilli())/450) // the selected box's glow breathes
+	lip := a.px(th.Shelf.PlankH) * lipShare
 
 	for row := range shelves {
 		top := a.gridTop() + float64(row)*a.rowH() - a.scroll
@@ -436,7 +539,17 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 			continue
 		}
 		base := top + a.headroom() + bh // where boxes stand
-		a.drawPlank(clip, base)
+		a.drawPlank(clip, base, row%2 == 1)
+		x := left
+		if dw > 0 { // the decoration stands at the left end of even shelves, the right of odd ones
+			dx := left + capacity - dw
+			if row%2 == 0 {
+				dx, x = left, left+dw+a.gap()
+			}
+			if len(a.decorImgs) > 0 {
+				a.drawDecor(clip, a.decorImgs[row%len(a.decorImgs)], dx, base, dw, bh+a.headroom()*0.6)
+			}
+		}
 
 		// Lay out the row; the open box is drawn last so it sits on top.
 		type placed struct {
@@ -445,7 +558,6 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 			theta float64
 		}
 		var items []placed
-		x := left
 		for i := row * a.cols; i < min((row+1)*a.cols, len(a.shown)); i++ {
 			t := ease(a.open[i])
 			p := placed{i: i, x: x, t: t}
@@ -457,6 +569,12 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 			items = append(items, p)
 			x += w + a.gap()
 		}
+		if th.Layout == theme.Fronts && th.Box.Depth > 0 { // outer boxes first: a box's side is behind its neighbour nearer the middle
+			mid := (cx0 + cx1) / 2
+			slices.SortStableFunc(items, func(p, q placed) int {
+				return cmp.Compare(math.Abs(q.x+bw/2-mid), math.Abs(p.x+bw/2-mid))
+			})
+		}
 		for k := range items {
 			if items[k].i == a.sel && k != len(items)-1 {
 				items = append(items[:k:k], append(items[k+1:], items[k])...)
@@ -465,6 +583,9 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 		}
 		for _, p := range items {
 			g := a.gameAt(a.shown[p.i])
+			cover := a.coverImg(g)
+			slot := bw                     // the room the row keeps for a box
+			bw, bh := fitIn(cover, bw, bh) // the cover's own shape, never stretched
 			if th.Layout == theme.Spines {
 				sc := 1 + (th.Box.Zoom-1)*p.t
 				ws := sw * math.Cos(p.theta) * sc
@@ -472,40 +593,80 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 				h := bh * sc
 				x := p.x - (ws+wf)*(sc-1)/sc/2 // grow around its middle
 				y := base - h - a.px(s.Lift)*p.t
+				rest := 0.88 // closed spines sit back a little, so the selected box stands out
+				if hx >= p.x && hx < p.x+sw+a.gap() && hy >= base-bh && hy < base && p.t < 0.02 {
+					y, rest = y-a.px(6), 1
+				}
 				a.shadow(clip, x, base, ws+wf, p.t)
-				if ws > 0.5 && !(p.i == a.sel && a.flipT > 0) {
-					drawFace(clip, a.spineImg(g), x, y, ws, h, 1-0.45*math.Sin(p.theta))
+				vector.FillRect(clip, float32(x-a.px(6)), float32(base), float32(ws+wf+a.px(12)), float32(lip), dim(th.Accent, uint8(0x40*p.t)), false) // its light on the board
+				a.glow(clip, x, y, ws+wf, h, p.t*pulse, th.Accent)
+				turning := p.i == a.sel && a.flipT > 0
+				if ws > 0.5 && !turning {
+					drawSpine(clip, a.spineImg(g), x, y, ws, h, sw*sc, rest+(1-rest)*p.t-0.45*math.Sin(p.theta))
+					a.bevel(clip, x, y, ws, h, 1)
+					a.gloss(clip, x, y, ws, h, th.Box.Gloss*(0.6+0.4*math.Cos(p.theta)))
 				}
 				switch {
-				case p.i == a.sel && a.flipT > 0: // a real box turning over, in place of the 2D turn
+				case turning: // a real box turning over, in place of the 2D turn
 					a.drawTurning(clip, g, x+(ws+wf-bw*sc)/2, y, bw*sc, h, 1)
 				case wf > 0.5:
-					drawFace(clip, a.coverImg(g), x+ws, y, wf, h, 0.55+0.45*math.Sin(p.theta))
+					drawFace(clip, cover, x+ws, y, wf, h, 0.55+0.45*math.Sin(p.theta))
+					a.bevel(clip, x+ws, y, wf, h, 1)
+					a.gloss(clip, x+ws, y, wf, h, th.Box.Gloss*math.Sin(p.theta))
 				}
-				a.rects = append(a.rects, hitRect{i: p.i, x: x, y: y, w: math.Max(ws+wf, sw), h: h})
+				a.rects = append(a.rects, hitRect{i: p.i, x: x, y: y, w: math.Max(ws+wf, sw), h: base - y})
 				continue
 			}
 			// Fronts: the selected box rises and grows a little, others are dimmed.
 			sc := 1 + (th.Box.Zoom-1)*p.t
 			w, h := bw*sc, bh*sc
-			bx := p.x - (w-bw)/2
+			bx := p.x + (slot-w)/2 // in the middle of its room
 			by := base - h - a.px(s.Lift)*p.t
+			rest := 0.78
+			if hx >= p.x && hx < p.x+slot+a.gap() && hy >= base-bh && hy < base && p.t < 0.02 {
+				by, rest = by-a.px(6), 1
+			}
 			a.shadow(clip, bx, base, w, p.t)
-			if p.i == a.sel && a.flipT > 0 {
-				a.drawTurning(clip, g, bx, by, w, h, float32(0.78+0.22*p.t))
-			} else {
-				drawFace(clip, a.coverImg(g), bx, by, w, h, 0.78+0.22*p.t)
+			vector.FillRect(clip, float32(bx-a.px(6)), float32(base), float32(w+a.px(12)), float32(lip), dim(th.Accent, uint8(0x40*p.t)), false)
+			a.glow(clip, bx, by, w, h, p.t*pulse, th.Accent)
+			bright := rest + (1-rest)*p.t
+			switch {
+			case p.i == a.sel && a.flipT > 0:
+				a.drawTurning(clip, g, bx, by, w, h, float32(bright))
+			case th.Box.Depth > 0: // a solid box, its side turned to the middle of the shelf
+				sk, _ := a.skinFor(g, false)
+				c := cam{vx: (cx0 + cx1) / 2, vy: base - bh/2, dist: a.px(420)} // close, so the sides show
+				ctr := v3{bx + w/2, by + h/2, 0}                                // the front, in its slot; the box goes back from it
+				for _, f := range solidFaces(sk, ctr, v3{1, 0, 0}, v3{0, 1, 0}, v3{0, 0, 1}, w, h, w*th.Box.Depth, c.pos(), float32(bright)) {
+					drawQuad(clip, c, f, nil)
+				}
+				a.gloss(clip, bx, by, w, h, th.Box.Gloss)
+			default:
+				drawFace(clip, cover, bx, by, w, h, bright)
+				a.bevel(clip, bx, by, w, h, 1)
+				a.gloss(clip, bx, by, w, h, th.Box.Gloss)
 			}
 			if p.t > 0.02 && (p.i != a.sel || a.flipT == 0 || a.flipT == 1) { // no flat outline round a box mid-turn
 				vector.StrokeRect(clip, float32(bx), float32(by), float32(w), float32(h), float32(a.px(3)), dim(th.Accent, uint8(255*p.t)), true)
 			}
-			a.rects = append(a.rects, hitRect{i: p.i, x: bx, y: by, w: w, h: h})
+			a.rects = append(a.rects, hitRect{i: p.i, x: bx, y: by, w: w, h: base - by})
 		}
 	}
 }
 
-// drawPlank draws a shelf board whose top surface is at y.
-func (a *app) drawPlank(dst *ebiten.Image, y float64) {
+// drawDecor stands img (nil: nothing) on the shelf at base, fitted in w × maxH and centred.
+func (a *app) drawDecor(dst, img *ebiten.Image, x, base, w, maxH float64) {
+	if img == nil {
+		return
+	}
+	iw, ih := fitIn(img, w, maxH)
+	a.shadow(dst, x+(w-iw)/2, base, iw, 0)
+	drawFace(dst, img, x+(w-iw)/2, base-ih, iw, ih, 1)
+}
+
+// drawPlank draws a shelf board whose top surface is at y; flip mirrors its grain, so
+// neighbouring shelves are not the same board.
+func (a *app) drawPlank(dst *ebiten.Image, y float64, flip bool) {
 	th := a.th
 	x0, x1 := a.content()
 	x0, x1 = x0+a.px(th.Pad), x1-a.px(th.Pad)
@@ -519,16 +680,18 @@ func (a *app) drawPlank(dst *ebiten.Image, y float64) {
 		op.GeoM.Translate(x0, y)
 		op.Filter = ebiten.FilterLinear
 		dst.DrawImage(a.plankImg, op)
-	} else {
-		vector.FillRect(dst, float32(x0), float32(y), float32(x1-x0), float32(ph), th.Plank, false)
-		vector.FillRect(dst, float32(x0), float32(y), float32(x1-x0), float32(a.px(3)), th.PlankEdge, false)
-		for k, f := range []float64{0.35, 0.55, 0.8} { // wood grain
-			vector.StrokeLine(dst, float32(x0), float32(y+ph*f), float32(x1), float32(y+ph*f+float64(k%2)*a.px(1)), float32(a.px(1)), dim(black, 0x22), true)
+	} else if w := int(x1 - x0); w > 0 && int(ph) > 0 {
+		op := &ebiten.DrawImageOptions{}
+		if flip {
+			op.GeoM.Scale(-1, 1)
+			op.GeoM.Translate(float64(w), 0)
 		}
+		op.GeoM.Translate(x0, y)
+		dst.DrawImage(a.woodImg(w, int(ph)), op)
 	}
 	// soft shadow under the board
-	for k := range 4 {
-		vector.FillRect(dst, float32(x0), float32(y+ph+float64(k)*a.px(3)), float32(x1-x0), float32(a.px(3)), dim(black, uint8(0x50-k*0x12)), false)
+	for k := range 6 {
+		vector.FillRect(dst, float32(x0), float32(y+ph+float64(k)*a.px(3)), float32(x1-x0), float32(a.px(3)), dim(black, uint8(0x60-k*0x10)), false)
 	}
 }
 
@@ -537,6 +700,29 @@ func (a *app) shadow(dst *ebiten.Image, x, base, w, t float64) {
 	alpha := uint8(0x60 * (1 - 0.5*t))
 	vector.FillRect(dst, float32(x+a.px(2)), float32(base), float32(w), float32(a.px(5)), dim(black, alpha), false)
 }
+
+// spineStretch is how far spine art may be pulled out of shape to fill its slot; past that it
+// keeps its shape and the rest of the slot shows as the dark edge of its case.
+const spineStretch = 1.25
+
+// drawSpine draws spine art in the w×h slot at (x, y). full is the slot's width seen face on
+// (w is narrower while the box turns): the art is fitted to full×h, then squeezed with the turn.
+func drawSpine(dst, img *ebiten.Image, x, y, w, h, full, bright float64) {
+	b := img.Bounds()
+	sx, sy := full/float64(b.Dx()), h/float64(b.Dy())
+	if sx > sy*spineStretch {
+		sx = sy * spineStretch
+	} else if sy > sx*spineStretch {
+		sy = sx * spineStretch
+	}
+	iw, ih := float64(b.Dx())*sx*w/full, float64(b.Dy())*sy
+	if iw < w-1 || ih < h-1 {
+		vector.FillRect(dst, float32(x), float32(y), float32(w), float32(h), lerp(black, caseEdge, bright), false)
+	}
+	drawFace(dst, img, x+(w-iw)/2, y+(h-ih)/2, iw, ih, bright)
+}
+
+var caseEdge = theme.Color{R: 0x26, G: 0x26, B: 0x2b, A: 0xff}
 
 // drawFace draws img stretched into the w×h rectangle at (x, y), dimmed by bright (0..1).
 func drawFace(dst, img *ebiten.Image, x, y, w, h, bright float64) {

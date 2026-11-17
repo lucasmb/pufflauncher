@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/lucasmb/pufflauncher/internal/art"
 	"github.com/lucasmb/pufflauncher/internal/library"
 )
 
@@ -92,7 +94,7 @@ func TestProvidersAndDownload(t *testing.T) {
 				fmt.Fprint(w, "Votre quota de scrape est dépassé")
 				return
 			}
-			if r.URL.Query().Get("romnom") != "Hollywood Monsters" || r.URL.Query().Get("systemeid") != "123" {
+			if r.URL.Query().Get("romnom") != "Hollywood Monsters" || r.URL.Query().Get("systemeid") != "135" {
 				fmt.Fprint(w, "Erreur : Rom/Iso/Dossier non trouvée ! ")
 				return
 			}
@@ -164,9 +166,8 @@ func TestProvidersAndDownload(t *testing.T) {
 	if want := (Need{true, true, true, true, true, box3d}); err != nil || got != want { // no logo on the server
 		t.Fatalf("Game: %+v %v", got, err)
 	}
-	for _, f := range []string{"hollywood-monsters.png", "hollywood-monsters-spine.png", "hollywood-monsters-manual.pdf",
-		"hollywood-monsters-video.mp4", "hollywood-monsters-box3d.png"} {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+	for _, f := range []string{"cover.png", "spine.png", "manual.pdf", "video.mp4", "box3d.png", "info.json"} {
+		if _, err := os.Stat(filepath.Join(dir, "scummvm", "Hollywood Monsters", f)); err != nil {
 			t.Fatalf("missing %s", f)
 		}
 	}
@@ -184,33 +185,54 @@ func TestProvidersAndDownload(t *testing.T) {
 		os.WriteFile(filepath.Join(artDir, f), img, 0o644)
 	}
 	nope := []library.Game{{ID: "nope", Name: "Nope"}}
-	Missing(ctx, nope, []string{artDir}, cache, []Provider{ss}, Need{Spine: true, Manual: true}, nil)
-	if c := LoadInfo(Dir(cache), nope[0]).Checked; !c.Info || !c.Manual || c.Video {
+	Missing(ctx, nope, []string{artDir}, Dir(nil, cache), []Provider{ss}, Need{Spine: true, Manual: true}, false, nil, nil)
+	if c := LoadInfo(Dir(nil, cache), nope[0]).Checked; !c.Info || !c.Manual || c.Video {
 		t.Fatalf("checked: %+v", c)
 	}
 	before := ssCalls
-	Missing(ctx, nope, []string{artDir}, cache, []Provider{ss}, Need{Spine: true, Manual: true}, nil)
+	Missing(ctx, nope, []string{artDir}, Dir(nil, cache), []Provider{ss}, Need{Spine: true, Manual: true}, false, nil, nil)
 	if ssCalls != before {
 		t.Fatal("checked game re-queried")
 	}
 
+	// A folder named in another language is found by ScummVM's own title for its game id.
+	if q := library.Query(library.Game{Name: "Monstruos de Hollywood", Title: "Hollywood: Monsters"}); q != "Hollywood - Monsters" {
+		t.Fatal(q)
+	}
+	if r, err := ss.Find(ctx, library.Game{Name: "Monstruos de Hollywood", Title: "Hollywood Monsters"}); err != nil || r.Cover == "" {
+		t.Fatalf("by title: %+v, %v", r, err)
+	}
 	// Two versions of one game are scraped once and share the files.
 	cache = t.TempDir()
 	versions := []library.Game{{ID: "m-en", Name: "Hollywood Monsters (English)"}, {ID: "m-es", Name: "Hollywood Monsters (Spanish)"}}
 	before = ssCalls
-	if n := Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil); n != 1 || ssCalls != before+1 {
+	if n := Missing(ctx, versions, nil, Dir(nil, cache), []Provider{ss}, Need{}, false, nil, nil); n != 1 || ssCalls != before+1 {
 		t.Fatalf("versions: found %d with %d calls", n, ssCalls-before)
 	}
-	if LoadInfo(Dir(cache), versions[1]).Developer != "Dinamic" {
+	if LoadInfo(Dir(nil, cache), versions[1]).Developer != "Dinamic" {
 		t.Fatal("second version doesn't see the shared info")
 	}
 	// Info saved before rating and score existed is fetched once more, then not again.
-	os.WriteFile(filepath.Join(Dir(cache), "hollywood-monsters.json"), []byte(`{"developer":"Dinamic","checked":{"Cover":true,"Spine":true,"Manual":true,"Video":true,"Info":true}}`), 0o644)
+	os.WriteFile(filepath.Join(Folder(Dir(nil, cache), versions[0]), "info.json"), []byte(`{"developer":"Dinamic","checked":{"Cover":true,"Spine":true,"Manual":true,"Video":true,"Info":true}}`), 0o644)
 	before = ssCalls
-	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
-	Missing(ctx, versions, nil, cache, []Provider{ss}, Need{}, nil)
-	if in := LoadInfo(Dir(cache), versions[0]); in.Score != "16" || ssCalls != before+1 {
+	Missing(ctx, versions, nil, Dir(nil, cache), []Provider{ss}, Need{}, false, nil, nil)
+	Missing(ctx, versions, nil, Dir(nil, cache), []Provider{ss}, Need{}, false, nil, nil)
+	if in := LoadInfo(Dir(nil, cache), versions[0]); in.Score != "16" || ssCalls != before+1 {
 		t.Fatalf("old info: %+v after %d calls", in, ssCalls-before)
+	}
+	// Forced, a game with all its media is looked up again; the new cover replaces an old one
+	// saved under another extension.
+	folder := Folder(Dir(nil, cache), versions[0])
+	os.Rename(filepath.Join(folder, "cover.png"), filepath.Join(folder, "cover.jpg"))
+	before = ssCalls
+	if n := Missing(ctx, versions, nil, Dir(nil, cache), []Provider{ss}, Need{}, true, nil, nil); n != 1 || ssCalls != before+1 {
+		t.Fatalf("forced: found %d with %d calls", n, ssCalls-before)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "cover.jpg")); err == nil {
+		t.Fatal("old cover left beside the new one")
+	}
+	if c, _ := art.Find(versions[0], []string{Dir(nil, cache)}); filepath.Base(c) != "cover.png" || LoadInfo(Dir(nil, cache), versions[0]).Developer != "Dinamic" {
+		t.Fatalf("forced scrape: cover %q", c)
 	}
 	// A quota reply stops ScreenScraper for the rest of the run, without more calls.
 	before = ssCalls
@@ -221,10 +243,10 @@ func TestProvidersAndDownload(t *testing.T) {
 		t.Fatalf("called again after quota: %v, %d calls", err, ssCalls-before)
 	}
 
-	if err := download(ctx, srv.URL+"/notimage", filepath.Join(dir, "x")); err == nil {
+	if _, err := download(ctx, srv.URL+"/notimage", filepath.Join(dir, "x")); err == nil {
 		t.Fatal("html saved as image")
 	}
-	if err := downloadFile(ctx, srv.URL+"/notimage", filepath.Join(dir, "y")); err == nil {
+	if _, err := downloadFile(ctx, srv.URL+"/notimage", filepath.Join(dir, "y")); err == nil {
 		t.Fatal("html saved as manual")
 	}
 }
@@ -245,5 +267,69 @@ func TestLDValue(t *testing.T) {
 	}
 	if decodeLD("not-hex") != "" {
 		t.Fatal("unencoded value accepted")
+	}
+}
+
+// System logos: one list call, the world logo over a regional one, none fetched twice.
+func TestSystemLogos(t *testing.T) {
+	var lists, got []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/systemesListe.php":
+			lists = append(lists, r.URL.Path)
+			fmt.Fprintf(w, `{"response":{"systemes":[{"id":4,"medias":[
+				{"type":"wheel","region":"jp","url":"%[1]s/logo/jp"},{"type":"photo","region":"wor","url":"%[1]s/photo"},
+				{"type":"wheel","region":"wor","url":"%[1]s/logo/wor"}]}]}}`, srv.URL)
+		default:
+			got = append(got, r.URL.Path)
+			w.Write(pngBytes())
+		}
+	}))
+	defer srv.Close()
+	ss := NewScreenScraper("", "")
+	ss.Base, ss.Gap = srv.URL, 0
+	dir := t.TempDir()
+	for range 2 {
+		if _, err := ss.SystemLogos(context.Background(), []string{library.SNES, "nonsense"}, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(lists) != 1 || !slices.Equal(got, []string{"/logo/wor"}) || Logo(dir, library.SNES) == "" {
+		t.Fatalf("lists %v, downloads %v, logo %q", lists, got, Logo(dir, library.SNES))
+	}
+}
+
+// Tidy moves flat media into game folders, copies a file two folders share, never
+// overwrites, and leaves files of unknown games alone; old and new layouts both read.
+func TestTidy(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"dig.png", "dig-spine.jpg", "dig.json", "dig-box3d.png", "monkey-island.png", "zak.png", "snes-mario-manual.pdf"} {
+		os.WriteFile(filepath.Join(dir, f), []byte(f), 0o644)
+	}
+	games := []library.Game{{ID: "dig", Name: "The Dig"}, {ID: "dig-2", Name: "Dig, The (Spanish)"}, {ID: "monkey", Name: "Monkey"},
+		{ID: "mario", Name: "Mario (USA)", System: library.SNES}}
+	os.MkdirAll(filepath.Join(dir, "scummvm", "The Dig"), 0o755)
+	os.WriteFile(filepath.Join(dir, "scummvm", "The Dig", "spine.jpg"), []byte("mine"), 0o644)
+	if r, err := Tidy(dir, games, true); err != nil || r.Moved != 5 || r.Copied != 3 || r.Conflicts != 1 || r.LeftFlat != 2 {
+		t.Fatalf("dry run: %+v %v", r, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dig.png")); err != nil {
+		t.Fatal("dry run moved a file")
+	}
+	if r, err := Tidy(dir, games, false); err != nil || r.Moved != 5 {
+		t.Fatalf("tidy: %+v %v", r, err)
+	}
+	for _, f := range []string{"scummvm/The Dig/cover.png", "scummvm/Dig, The/cover.png", "scummvm/The Dig/info.json",
+		"scummvm/The Dig/box3d.png", "snes/Mario/manual.pdf", "monkey-island.png", "zak.png", "scummvm/Dig, The/spine.jpg"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("missing %s", f)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "scummvm", "The Dig", "spine.jpg")); string(b) != "mine" {
+		t.Error("overwrote a file")
+	}
+	if Media(dir, games[3], "manual") == "" || Media(dir, games[0], "box3d") == "" || LoadInfo(dir, games[0]) != LoadInfo(dir, games[1]) {
+		t.Error("tidied media not found")
 	}
 }

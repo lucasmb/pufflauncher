@@ -79,12 +79,15 @@ func Present(roots []string) []string {
 // in a group named by its first folder; a folder named like a ROM ("Game.m3u/") is one game,
 // played with the file of the same name inside it; and disc files that a .cue, .gdi or .m3u
 // next to them points at are not listed again.
-func scanROMs(s System, dir string) []Game {
+func scanROMs(s System, dir string, note func(string)) []Game {
 	type hit struct{ file, at string } // the game's file, and the folder it is listed in
 	var hits []hit
 	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		note(p)
 		switch {
 		case err != nil: // unreadable dirs are skipped, not fatal
+		case d.IsDir() && p != dir && isBIOS(d.Name()):
+			return filepath.SkipDir
 		case d.IsDir() && p != dir && hasExt(p, s.Exts):
 			if inner := filepath.Join(p, d.Name()); isFile(inner) {
 				hits = append(hits, hit{inner, filepath.Dir(p)})

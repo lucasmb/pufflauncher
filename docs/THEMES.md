@@ -29,7 +29,7 @@ built-in (`retro-shelf`, `showcase`, `carousel`, `arcade-wheel`) replaces it. `d
 Open settings (Tab, Start on a gamepad, or right-click), go to **Theme**, and use ←/→ or click to cycle
 to your folder name. The theme loads right away behind the menu. After you edit `theme.toml`, cycle away
 and back to reload it. If the file has a mistake, the status line says what is wrong (for example
-`layout must be grid, spines, fronts or carousel`). Fix it and reload.
+`layout must be grid, list, spines, fronts or carousel`). Fix it and reload.
 
 ## 3. The settings
 
@@ -41,7 +41,7 @@ Sizes are in pixels at 100% scaling (they grow with the display scale). Colors a
 ```toml
 name = "My Theme"   # for you; the settings list shows the folder name
 library = ""        # another theme to start from (see Building on another theme)
-layout = "grid"     # grid, spines, fronts or carousel (see Layouts)
+layout = "grid"     # grid, list, spines, fronts or carousel (see Layouts)
 font = ""           # a .ttf/.otf file in the theme folder; empty = built-in font. Used on every page
 font_size = 16      # main text
 small_size = 13     # labels, status line
@@ -54,6 +54,7 @@ padding = 20        # space around the edges
 | `layout`   | What it looks like                                                                      | Its section |
 | ---------- | --------------------------------------------------------------------------------------- | ----------- |
 | `grid`     | flat tiles with the game's name                                                         | `[grid]`    |
+| `list`     | one game per row: a small cover, the name and where it is from                          | `font_size` |
 | `spines`   | boxes on shelves showing their spines; the selected one slides out and turns to its cover | `[shelf]`   |
 | `fronts`   | box fronts on shelves; the selected one lifts and grows                                 | `[shelf]`   |
 | `carousel` | an endless ring of boxes (solid 3D or flat), logos or marquees, horizontal or vertical | `[carousel]` + `[shelf]` box size |
@@ -91,6 +92,7 @@ layout = "list"     # list:  rows, picture on the left, info on the right
                     # strip: one row of cards, scrolling sideways around the selected one
 show = ["image", "label", "count"]   # any of: image, label, maker, year, count, description
 image = "systems/{system}.png"   # picture per system in the theme folder; {system} is the folder name (snes, psx…)
+logo = false        # true: the system's logo from ScreenScraper (once downloaded) in place of image and label
 item_width = 260    # card size in grid and strip
 item_height = 200
 gap = 20            # space between cards
@@ -131,6 +133,17 @@ layout = "list"
 
 The theme reloads when you resize the window across shapes, or go fullscreen.
 
+### `zoom`
+
+```toml
+zoom = 0.3   # 0..1, top of the file
+```
+
+How big the games are in the library: 0 is the sizes the theme sets, 1 grows boxes or grid tiles until three
+fit on a row (tall, narrow spines stop when one shelf fills the view). The user's own **Settings → Appearance →
+Library zoom** (or Ctrl+wheel in a library) wins over the theme's; Delete on that row hands it back to the
+theme. In the list layout zoom grows the text instead, up to 3× `font_size`. The carousel layout has no rows and ignores it.
+
 ### `[colors]`
 
 ```toml
@@ -144,8 +157,8 @@ text_dim = "#9a9dab"       # secondary text, hints
 accent = "#f2a93b"         # highlights, selection bar, source label
 wall_top = "#16171d"       # shelf and carousel layouts: background gradient, top...
 wall_bottom = "#16171d"    # ...to bottom
-plank = "#5a3a22"          # shelf board
-plank_edge = "#8a5e3a"     # its top edge
+plank = "#5a3a22"          # shelf board: wood grain is drawn in this colour...
+plank_edge = "#8a5e3a"     # ...and its lit top surface in this one
 ```
 
 ### `[grid]`
@@ -161,16 +174,43 @@ gap = 16
 
 ```toml
 [shelf]
-box_width = 150      # cover size; the carousel scales it to fill the window, keeping this shape. 3D boxes
-                     # (carousel art = "box3d") keep their own shape inside box_height × box_height:
-                     # portrait boxes are box_height tall, landscape ones (SNES, N64) box_height wide
-box_height = 210
+box_width = 150      # cover size; the carousel scales it to fill the window, keeping this shape
+box_height = 210     # the biggest a box gets: portrait covers fill it, square ones (CD jewel cases)
+                     # are box_width tall, landscape ones (SNES, N64) shorter still. 3D boxes
+                     # (carousel art = "box3d") keep their own shape inside their kind's size
 spine_width = 34     # spines layout
-gap = 4              # space between boxes
+gap = 8              # space between boxes
 plank_height = 22
 lift = 18            # how far the selected box rises
-plank = ""           # optional picture for the board, stretched along it
+row_gap = 18         # empty wall between one shelf's board and the boxes below it
+plank = ""           # optional picture for the board, stretched along it, in place of the drawn wood
+decor = []           # pictures standing on the shelves, one per shelf in turn ("" = a bare shelf)
+decor_width = 110    # room each shelf keeps for its decoration
 ```
+
+No art is pulled out of shape: a cover keeps its proportions inside `box_width` × `box_height`, and spine art
+is stretched at most a quarter to fill its slot; a thinner spine (a CD jewel case) stands in the middle of the
+slot, with the dark edge of its case either side. For a system of thin cases, give it its own theme with a
+smaller `spine_width` (Settings → Appearance → Theme for the open system).
+
+Spines come from the downloaded spine art, or are generated with the game's name. ScreenScraper keeps the
+spines of landscape boxes (SNES, N64…) sideways; they are stood up so their text reads bottom to top.
+
+The selected box glows in the `accent` colour and lights the board under it; the other boxes are dimmed a
+little, and the one under the mouse rises.
+
+**Decorations.** `decor` puts a plant, a figure or a stack of magazines on the shelves, so a long bookcase
+doesn't look like a wall of spines. Every shelf keeps `decor_width` free for one: the first shelf at its left
+end, the next at its right, and so on. The pictures are used in turn, one per shelf, and an empty name leaves
+that shelf's space bare. Use transparent PNGs; each one is fitted to `decor_width` and stands on the board.
+
+```toml
+[shelf]
+decor = ["decor/plant.png", "", "decor/robot.png"]   # plant, bare, robot, plant, bare, robot…
+decor_width = 120
+```
+
+The `themes/puffshelf` folder in the repo is a complete example.
 
 ### `[carousel]`
 
@@ -242,16 +282,41 @@ another click closes it. This works with `position = "none"` too.
 ```toml
 [pane]
 position = "right"   # right, left, bottom or none
-size = 340           # width for right/left, height for bottom
-sections = ["art", "title", "details", "media", "description"]   # any of these, in this order; leave one out to hide it
+size = 340           # width for right/left, height for bottom; 1 or less is a share of the window (0.33)
+sections = ["system", "art", "title", "details", "media", "description"]   # any of these, in this order; leave one out to hide it
 title_size = 24      # the game's name
 text_size = 15       # everything else in the pane
+
+fill = true          # right/left: the pane runs the window's full height, flush with its edge, with no
+                     # border (search bar and status line stay beside it); bottom: full width.
+                     # false: a floating card, where radius and border apply
+radius = 16          # corner rounding; 0 = square
+border = 0           # outline width; 0 = none
+border_color = "#f2a93b60"   # unset = a faint accent
+shadow = 0.6         # 0..1 soft shadow around the pane (filled: along its inner edge); 0 = none
+image = "pane.png"   # a picture stretched over the pane in place of the panel colour (set border = 0 and
+                     # draw the frame, corners and transparency in the picture itself)
+system_image = "logos/{system}.png"   # the system section's picture; unset = [systems] image
+system_logo = false  # true: the system section shows the system's logo from ScreenScraper instead, once
+                     # Settings → Download missing media has fetched it (ScreenScraper must be a provider)
+
+[pane.art]           # the frame of the art section: the game's picture and its video
+height = 0.4         # share of the pane's height it may take (above 0, up to 1)
+fit = "contain"      # contain: the whole picture; cover: fill the frame, cropped (videos, mix images and screenshots)
+radius = 10
+border = 0           # outline width
+border_color = "#f2a93b60"
+background = "#000000b0"   # behind the picture; unset = a dark veil
 ```
 
+- `system`: the system being browsed: its picture (if the theme has one), name, maker and year, and how many
+  games it has.
 - `art`: a fixed frame showing the game's mix image (turn on "Mix image" in settings), else its cover and
   spine. Once a game stays selected for 4 seconds, its downloaded video plays here instead, with its sound (unless Settings → Sounds is off), if
-  `ffmpeg` and `ffprobe` are installed. The frame keeps its size, so the text below never jumps.
-- `title`: name; source, year and medium; the score as a bar out of 20 and the age rating.
+  `ffmpeg` and `ffprobe` are installed. F8 (pad: left stick click) pauses and resumes it. The frame keeps its
+  size, so the text below never jumps.
+- `title`: name; source, year and medium, and flags for where the game is from, read from its name
+  ("(USA)", "(Japan)", "(Europe)", "(World)"); the score as a bar out of 20 and the age rating.
 - `details`: genre, players, developer and publisher, whichever are known.
 - `media`: a chip per kind of media (manual, video, spine, box back, mix), lit when the game has it.
 - `description`: the synopsis, as much as fits.
@@ -278,6 +343,9 @@ What the selected box does.
 [box]
 flip = true          # F4, X (gamepad) or middle-click turns it over to show its back
 zoom = 1.06          # its size next to the others, 1..2
+depth = 0            # fronts layout: boxes are solid, this deep (a share of their width, 0..0.5),
+                     # each side turned towards the middle of the shelf; 0 = flat covers
+gloss = 0            # 0..1 light caught on glossy box fronts and spines (shelf layouts)
 launch = "open"      # when its game starts: open (the case swings open and the disc slides into a slot),
                      # zoom (the box flies to the middle), pixel (it flies there breaking up into big
                      # pixels like an 8-bit sprite, at 12 frames a second, with a block loading bar) or none
@@ -305,6 +373,7 @@ the carousel with `art = "box3d"`, the pre-drawn 3D box is swapped for a real on
 [effects]
 vignette = 0.0    # 0..1 darkened corners
 scanlines = 0.0   # 0..1 CRT line strength
+glow = 0.0        # 0..1 soft lamp light in the accent colour on the wall behind shelves (no background picture)
 ```
 
 ## 4. Example: a full theme with a picture

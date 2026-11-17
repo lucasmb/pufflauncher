@@ -32,7 +32,7 @@ func (s *SteamGridDB) Find(ctx context.Context, g library.Game) (Result, error) 
 			Name string `json:"name"`
 		} `json:"data"`
 	}
-	if err := s.getJSON(ctx, "/search/autocomplete/"+url.PathEscape(library.Title(g.Name)), &search); err != nil {
+	if err := s.getJSON(ctx, "/search/autocomplete/"+url.PathEscape(library.Query(g)), &search); err != nil {
 		return Result{}, err
 	}
 	if len(search.Data) == 0 {

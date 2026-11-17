@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -20,7 +21,13 @@ type press struct {
 // carousel, and the right button opens settings. Caller holds a.mu.
 func (a *app) updateMouse() {
 	n := len(a.shown)
-	if x, y := a.wheelSteps(); n > 0 && (x != 0 || y != 0) {
+	if x, y := a.wheelSteps(); y != 0 && ebiten.IsKeyPressed(ebiten.KeyControl) { // Ctrl+wheel zooms
+		a.cfg.Zoom = min(max(a.zoom()-float64(y)*0.1, 0), 1)
+		a.status = fmt.Sprintf("Zoom %.0f%%", a.cfg.Zoom*100)
+		if err := a.cfg.Save(); err != nil {
+			a.status = "Could not save settings: " + err.Error()
+		}
+	} else if n > 0 && (x != 0 || y != 0) {
 		if a.carousel() {
 			a.spin(x + y)
 		} else {
@@ -32,6 +39,9 @@ func (a *app) updateMouse() {
 			}
 			a.ensureVisible()
 		}
+	}
+	if a.cursorMoved() {
+		a.hoverAt = time.Now()
 	}
 	cx, cy := ebiten.CursorPosition()
 	switch {

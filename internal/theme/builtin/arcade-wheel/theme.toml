@@ -40,8 +40,8 @@ vignette = 0.5
 
 [pane]
 position = "left"
-size = 520
-sections = ["art", "title", "details", "media", "description"]
+size = 0.33
+sections = ["system", "art", "title", "details", "media", "description"]
 
 # The systems page: cards in one row, scrolling sideways around the selected system.
 [systems]

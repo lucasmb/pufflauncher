@@ -187,15 +187,14 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		bright := float32(1 - 0.55*ctr.z/(2*r))
 		b := a.artFor(g)
 		turning := i == a.sel && a.flipT > 0
-		img, w, h, solid := a.coverImg(g), bw, bh, ring.Boxes == "solid" && !isFolder(g) // folders stand as flat icons
+		img, solid := a.coverImg(g), ring.Boxes == "solid" && !isFolder(g) // folders stand as flat icons
+		w, h := fitIn(img, bw, bh)                                         // the cover's own shape inside the theme's box
 		box3d := ring.Art == "box3d"
-		// fit keeps a 3D box's own shape inside a bh × bh square: portrait boxes are bh tall,
-		// landscape ones (SNES, N64) bh wide, so both read as the same size of box
-		fit := func(aspect float64) (float64, float64) {
-			if aspect > 1 {
-				return bh, bh / aspect
-			}
-			return bh * aspect, bh
+		// fit keeps a 3D box's own shape inside the size of its kind of box, never past bw × bh
+		fit := func(r float64) (float64, float64) {
+			sw, sh := shelfSize(boxShape(r), bw, bh)
+			k := min(sw/r, sh)
+			return k * r, k
 		}
 		var pre *ebiten.Image
 		switch {

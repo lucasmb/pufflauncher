@@ -33,12 +33,28 @@ type preview struct {
 	id     string // game it plays
 	cancel context.CancelFunc
 
-	mu    sync.Mutex // guards the fields below, written by the decoder goroutine
-	w, h  int
-	frame []byte // newest decoded frame
-	fresh bool   // frame not uploaded yet
-	img   *ebiten.Image
-	sound *audio.Player // the video's sound; nil when muted or it has none
+	mu     sync.Mutex // guards the fields below, written by the decoder goroutine
+	w, h   int
+	frame  []byte // newest decoded frame
+	fresh  bool   // frame not uploaded yet
+	img    *ebiten.Image
+	sound  *audio.Player // the video's sound; nil when muted or it has none
+	paused bool
+}
+
+// pause holds the video and its sound where they are, or lets them go on.
+func (p *preview) pause(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.paused = on
+	if p.sound == nil {
+		return
+	}
+	if on {
+		p.sound.Pause()
+	} else {
+		p.sound.Play()
+	}
 }
 
 // updatePreview starts the selected game's video once it has stayed selected for
@@ -84,7 +100,7 @@ func (a *app) stopPreview() {
 		a.pv.sound = nil
 	}
 	a.pv.mu.Unlock()
-	a.pv = nil
+	a.pv, a.pvPaused = nil, false
 }
 
 // previewImg returns the newest frame of game id's preview, or nil. Caller holds a.mu.
@@ -109,11 +125,15 @@ func (a *app) previewImg(id string) *ebiten.Image {
 // audio plays alongside.
 func (p *preview) run(ctx context.Context, path string, sound bool) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "stream=width,height", "-of", "csv=p=0", path).Output()
-	var sw, sh int
+		"-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", path).Output()
+	var sw, sh, fn, fd int
 	if err == nil {
-		_, err = fmt.Sscanf(strings.TrimSpace(string(out)), "%d,%d", &sw, &sh)
+		_, err = fmt.Sscanf(strings.TrimSpace(string(out)), "%d,%d,%d/%d", &sw, &sh, &fn, &fd)
 	}
+	if fn <= 0 || fd <= 0 {
+		fn, fd = 30, 1
+	}
+	frameTime := time.Second * time.Duration(fd) / time.Duration(fn)
 	if err != nil || sw <= 0 || sh <= 0 {
 		slog.Warn("video preview: can't read size", "path", path, "err", err)
 		return
@@ -155,15 +175,35 @@ func (p *preview) run(ctx context.Context, path string, sound bool) {
 		} else {
 			p.mu.Lock()
 			if ctx.Err() == nil { // stopPreview pauses it; after a stop it must not start at all
-				p.sound = pl
-				pl.Play()
+				if p.sound = pl; !p.paused {
+					pl.Play()
+				}
 			}
 			p.mu.Unlock()
 		}
 	}
 	defer cmd.Wait() // reaps ffmpeg; it is killed when ctx is cancelled
 	buf := make([]byte, w*h*4)
+	var due time.Time // when the next frame may show
 	for {
+		p.mu.Lock()
+		paused := p.paused
+		p.mu.Unlock()
+		if paused { // not reading holds ffmpeg where it is, sound too
+			if ctx.Err() != nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		// ffmpeg (-re) sets the pace, except after a pause, when it hurries to catch up with the
+		// clock: frames are held to their own rate, so the video goes on instead of racing ahead.
+		if d := time.Until(due); d > 0 {
+			time.Sleep(d)
+		}
+		if due = due.Add(frameTime); time.Since(due) > frameTime {
+			due = time.Now()
+		}
 		if _, err := io.ReadFull(r, buf); err != nil {
 			if ctx.Err() == nil {
 				slog.Warn("video preview ended", "path", path, "err", err)

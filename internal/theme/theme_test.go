@@ -49,8 +49,8 @@ func TestUserTheme(t *testing.T) {
 		}
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[pane]\nposition = \"bottom\"\nsections = [\"media\", \"art\"]\n"), 0o644)
-	if th, err := Load("mine", []string{d}, ""); err != nil || th.Pane.Position != PaneBottom || th.Pane.Size != 340 ||
-		!slices.Equal(th.Pane.Sections, []string{"media", "art"}) || len(PaneSections) != 5 {
+	if th, err := Load("mine", []string{d}, ""); err != nil || th.Pane.Position != PaneBottom || th.Pane.Size != 0.33 ||
+		!slices.Equal(th.Pane.Sections, []string{"media", "art"}) || len(PaneSections) != 6 {
 		t.Fatalf("pane: %+v %v", th.Pane, err)
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[pane]\nsections = [\"clock\"]\n"), 0o644)
@@ -145,6 +145,13 @@ func TestRepoThemes(t *testing.T) {
 		th, err := Load("pufftheme", []string{"../../themes"}, asp)
 		if err != nil {
 			t.Fatalf("%s: %v", asp, err)
+		}
+		sh, err := Load("puffshelf", []string{"../../themes"}, asp)
+		if err != nil || sh.Layout != Spines || len(sh.Shelf.Decor) != 4 {
+			t.Fatalf("puffshelf %s: %v", asp, err)
+		}
+		if _, err := os.Stat(sh.Asset(sh.Shelf.Decor[0])); err != nil {
+			t.Fatal(err)
 		}
 		for _, p := range []string{th.Font, th.Back.Image, strings.ReplaceAll(th.Systems.Image, "{system}", "snes")} {
 			if _, err := os.Stat(th.Asset(p)); err != nil {

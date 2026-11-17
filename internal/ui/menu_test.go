@@ -86,12 +86,7 @@ func TestMenuThemeSwitch(t *testing.T) {
 func TestPickerArgs(t *testing.T) {
 	has := func(names ...string) func(string) bool {
 		return func(p string) bool {
-			for _, n := range names {
-				if n == p {
-					return true
-				}
-			}
-			return false
+			return slices.Contains(names, p)
 		}
 	}
 	both := has("kdialog", "zenity")

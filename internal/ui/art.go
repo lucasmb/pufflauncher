@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"image"
 	"math"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 
@@ -29,8 +30,10 @@ type boxArt struct {
 	genLabel           *ebiten.Image // generated stand-in for a missing logo / marquee
 	back, disc         *ebiten.Image // box back and disc art, loaded only for the selected game (loadExtras)
 	tex, mix           *ebiten.Image // full box wrap (back | spine | front) and mix image, likewise
+	shot               *ebiten.Image // screenshot, likewise: the info pane's art when there is no mix image
 	genBack, genDisc   *ebiten.Image
 	extrasAsked        bool
+	extrasDone         bool          // the loadExtras result is in, found or not
 	used               atomic.Uint64 // tick it was last asked for, so loads for boxes scrolled away are skipped
 	bytes              int           // GPU memory held, for the cache budget
 }
@@ -45,16 +48,23 @@ type artResult struct {
 	ring, bg     image.Image
 	back, disc   image.Image
 	tex, mix     image.Image
+	shot         image.Image
 }
 
 func (b *boxArt) images() []*ebiten.Image {
-	return []*ebiten.Image{b.cover, b.spine, b.ring, b.bg, b.genCover, b.genSpine, b.genLabel, b.back, b.disc, b.genBack, b.genDisc, b.tex, b.mix}
+	return []*ebiten.Image{b.cover, b.spine, b.ring, b.bg, b.genCover, b.genSpine, b.genLabel, b.back, b.disc, b.genBack, b.genDisc, b.tex, b.mix, b.shot}
 }
+
+// thumbDir is where shrunk copies of big art are kept, see art.Thumb.
+func (a *app) thumbDir() string { return filepath.Join(a.lib.CacheDir, "thumbs") }
 
 func (a *app) artDirs() []string {
 	// user art folders first, so they win over downloads
-	return append(append([]string(nil), a.cfg.AssetDirs...), scrape.Dir(a.lib.CacheDir))
+	return scrape.Dirs(a.cfg.AssetDirs, a.mediaDir())
 }
+
+// mediaDir is where downloaded media goes, see scrape.Dir.
+func (a *app) mediaDir() string { return scrape.Dir(a.cfg, a.lib.CacheDir) }
 
 // loadExtras starts loading g's back, disc, box texture and mix art, which only the selected
 // game shows (flipped over, in the info pane, or when it starts). Caller holds a.mu.
@@ -64,7 +74,7 @@ func (a *app) loadExtras(g library.Game) {
 		return
 	}
 	b.extrasAsked = true
-	dirs, gen, maxH := a.artDirs(), a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK)
+	dirs, gen, maxH, thumbs := a.artDirs(), a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK), a.thumbDir()
 	go func() {
 		artSem <- struct{}{}
 		defer func() { <-artSem }()
@@ -72,17 +82,15 @@ func (a *app) loadExtras(g library.Game) {
 		for _, k := range []struct {
 			kind string
 			img  *image.Image
-		}{{"back", &r.back}, {"disc", &r.disc}, {"texture", &r.tex}, {"mix", &r.mix}} {
+		}{{"back", &r.back}, {"disc", &r.disc}, {"texture", &r.tex}, {"mix", &r.mix}, {"screenshot", &r.shot}} {
 			for _, d := range dirs {
 				if p := scrape.Media(d, g, k.kind); p != "" {
-					*k.img, _ = art.Decode(p, maxH) // unreadable art falls back to generated
+					*k.img, _ = art.Thumb(p, maxH, thumbs) // unreadable art falls back to generated
 					break
 				}
 			}
 		}
-		if r.back != nil || r.disc != nil || r.tex != nil || r.mix != nil {
-			a.artCh <- r
-		}
+		a.artCh <- r // even with nothing found: the pane waits for it before showing the cover
 	}()
 }
 
@@ -107,7 +115,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 	if a.th.Layout == theme.Carousel && a.th.Ring.Art != "cover" {
 		ringKind = a.th.Ring.Art
 	}
-	bgKinds, bgH := a.th.Back.GameArt, a.h
+	bgKinds, bgH, thumbs := a.th.Back.GameArt, a.h, a.thumbDir()
 	go func() {
 		artSem <- struct{}{}
 		defer func() { <-artSem }()
@@ -119,15 +127,17 @@ func (a *app) artFor(g library.Game) *boxArt {
 		}
 		c, s := art.Find(g, dirs)
 		if c != "" {
-			r.cover, _ = art.Decode(c, maxH) // unreadable art falls back to generated
+			r.cover, _ = art.Thumb(c, maxH, thumbs) // unreadable art falls back to generated
 		}
 		if s != "" {
-			r.spine, _ = art.Decode(s, maxH)
+			if img, err := art.Thumb(s, maxH, thumbs); err == nil {
+				r.spine = upright(img)
+			}
 		}
 		if ringKind != "" {
 			for _, d := range dirs {
 				if p := scrape.Media(d, g, ringKind); p != "" {
-					r.ring, _ = art.Decode(p, maxH)
+					r.ring, _ = art.Thumb(p, maxH, thumbs)
 					break
 				}
 			}
@@ -144,7 +154,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 				}
 			}
 			if p != "" {
-				r.bg, _ = art.Decode(p, bgH)
+				r.bg, _ = art.Thumb(p, bgH, thumbs)
 				break
 			}
 		}
@@ -178,7 +188,8 @@ func (a *app) drainArt() {
 			}
 			if r.extras {
 				b.back, b.disc = a.upload(b, r.back), a.upload(b, r.disc)
-				b.tex, b.mix = a.upload(b, r.tex), a.upload(b, r.mix)
+				b.tex, b.mix, b.shot = a.upload(b, r.tex), a.upload(b, r.mix), a.upload(b, r.shot)
+				b.extrasDone = true
 				continue
 			}
 			if r.stale {
@@ -372,11 +383,11 @@ func (a *app) makeCover(g library.Game) *ebiten.Image {
 		fy := (h - fh) / 2
 		drawFolder(img, (w-fw)/2, fy, fw, fh, a.th.Accent)
 		lineH := a.px(a.th.FontSize * 1.25)
-		lines := wrap(g.Name, a.font, fw-a.px(20), 3)
-		ty := fy + fh*0.14 + (fh*0.86-float64(len(lines))*lineH)/2
+		lines := wrap(g.Name, a.font, fw*0.96-a.px(20), 3)
+		ty := fy + fh*folderFront + (fh*(0.96-folderFront)-float64(len(lines))*lineH)/2
 		for i, l := range lines {
 			lw, _ := measure(l, a.font)
-			a.drawText(img, l, a.font, (w-lw)/2, ty+float64(i)*lineH, a.th.Bg)
+			a.drawText(img, l, a.font, (w-fw*0.04-lw)/2, ty+float64(i)*lineH, a.th.Bg)
 		}
 		return img
 	}
@@ -399,22 +410,54 @@ func (a *app) makeCover(g library.Game) *ebiten.Image {
 func (a *app) makeSpine(g library.Game) *ebiten.Image {
 	w, h := a.px(a.box().SpineW), a.px(a.box().BoxH)
 	img := ebiten.NewImage(int(w), int(h))
-	img.Fill(gameColor(g.Name, 0.36))
-	band := a.px(22)
-	vector.FillRect(img, 0, 0, float32(w), float32(band), a.th.Accent, false)
-	vector.FillRect(img, 0, float32(h-a.px(10)), float32(w), float32(a.px(10)), gameColor(g.Name, 0.2), false)
-	// Title reads bottom-to-top, like most box spines.
-	title := wrap(g.Name, a.small, h-band-a.px(20), 1)
-	if len(title) == 0 {
+	body, dark := gameColor(g.Name, 0.4), gameColor(g.Name, 0.22)
+	if isFolder(g) { // a folder's spine is in the accent colour, its icon on the top cap
+		body, dark = lerp(a.th.Accent, black, 0.45), lerp(a.th.Accent, black, 0.65)
+	}
+	img.Fill(body)
+	// dark caps top and bottom, ruled off like a printed spine, with a maker's mark on the top one
+	top, foot, rule := w*1.1, w*0.5, a.px(1.5)
+	line := dim(a.th.Text, 0x70)
+	vector.FillRect(img, 0, 0, float32(w), float32(top), dark, false)
+	vector.FillRect(img, 0, float32(h-foot), float32(w), float32(foot), dark, false)
+	vector.FillRect(img, 0, float32(top), float32(w), float32(rule), line, false)
+	vector.FillRect(img, 0, float32(h-foot-rule), float32(w), float32(rule), line, false)
+	if isFolder(g) {
+		drawFolder(img, w*0.14, top*0.22, w*0.72, top*0.56, a.th.Accent)
+	} else {
+		vector.FillCircle(img, float32(w/2), float32(top/2), float32(w*0.2), a.th.Accent, true)
+	}
+	// Title reads bottom-to-top, like most box spines, on up to two lines side by side.
+	f := &text.GoTextFace{Source: a.font.Source, Size: min(a.font.Size, w*0.36)}
+	room := h - top - foot - a.px(16)
+	lines := wrap(g.Name, f, room, 2)
+	lh := f.Size * 1.15
+	for i, l := range lines {
+		tw, _ := measure(l, f)
+		op := &text.DrawOptions{}
+		op.GeoM.Rotate(-math.Pi / 2)
+		op.GeoM.Translate((w-lh*float64(len(lines)))/2+lh*float64(i), top+a.px(8)+(room+tw)/2)
+		op.ColorScale.ScaleWithColor(a.th.Text)
+		text.Draw(img, l, f, op)
+	}
+	return img
+}
+
+// upright turns a sideways spine picture (wider than tall, as ScreenScraper has them for
+// landscape boxes like the SNES's) a quarter turn anticlockwise, so it stands in a shelf
+// slot with its text reading bottom to top instead of being squashed sideways.
+func upright(img image.Image) image.Image {
+	b := img.Bounds()
+	if b.Dx() <= b.Dy() {
 		return img
 	}
-	tw, th := measure(title[0], a.small)
-	op := &text.DrawOptions{}
-	op.GeoM.Rotate(-math.Pi / 2)
-	op.GeoM.Translate((w-th)/2, band+a.px(10)+(h-band-a.px(20)+tw)/2)
-	op.ColorScale.ScaleWithColor(a.th.Text)
-	text.Draw(img, title[0], a.small, op)
-	return img
+	out := image.NewRGBA(image.Rect(0, 0, b.Dy(), b.Dx()))
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			out.Set(y-b.Min.Y, b.Max.X-1-x, img.At(x, y))
+		}
+	}
+	return out
 }
 
 // dropGenerated frees generated covers and spines, so they are redrawn at a new box size.

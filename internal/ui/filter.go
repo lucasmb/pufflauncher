@@ -3,14 +3,37 @@ package ui
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
+	"github.com/lucasmb/pufflauncher/internal/scrape"
 )
 
-// sorts are the library orders F6 cycles through, with their labels.
-var sorts = []string{"", "favorites", "recent"}
-var sortNames = map[string]string{"": "name", "favorites": "favorites first", "recent": "recently played"}
+// sorts are the library orders F6 cycles through, with their labels. Favorites always come first.
+var sorts = []string{"", "year", "rating", "genre", "recent"}
+var sortNames = map[string]string{"": "name", "year": "year released", "rating": "rating", "genre": "genre", "recent": "recently played"}
+
+// needsInfo reports whether sort orders games by their scraped info.
+func needsInfo(sort string) bool { return sort == "year" || sort == "rating" || sort == "genre" }
+
+// score is g's rating out of 20: the player's own stars when set, else the scraped score; -1 if neither.
+func score(g library.Game, in scrape.Info) float64 {
+	if g.Stars > 0 {
+		return g.Stars * 4
+	}
+	if s, err := strconv.ParseFloat(in.Score, 64); err == nil {
+		return s
+	}
+	return -1
+}
+
+// firstGenre is the first of a game's genres ("Adventure / Point and Click, Puzzle" → "adventure").
+func firstGenre(in scrape.Info) string {
+	g, _, _ := strings.Cut(in.Genre, ",")
+	g, _, _ = strings.Cut(g, "/")
+	return strings.ToLower(strings.TrimSpace(g))
+}
 
 // flat reports whether system sys lists all its games in one library, whatever folder they
 // are in: DOS and ScummVM games are folders themselves, found by their DOSBox config or
@@ -25,7 +48,7 @@ func inGroup(g library.Game, sys, group string) bool {
 // matches reports whether hay contains every word of q, ignoring case.
 func matches(hay, q string) bool {
 	hay = strings.ToLower(hay)
-	for _, w := range strings.Fields(strings.ToLower(q)) {
+	for w := range strings.FieldsSeq(strings.ToLower(q)) {
 		if !strings.Contains(hay, w) {
 			return false
 		}
@@ -51,23 +74,37 @@ func folders(games []library.Game, sys string) []library.Game {
 }
 
 // filter returns indexes of the games of system sys's group whose name or id contains
-// every word of q, in the order sort names. games are already sorted by name. Missing
-// games (not found by the last scan) are left out.
-func filter(games []library.Game, q, sys, group, sort string) []int {
+// every word of q, favorites first, then in the order sort names; info is a game's scraped
+// info for the sorts that need it (games without it go last). games are already sorted by
+// name. Missing games (not found by the last scan) are left out.
+func filter(games []library.Game, q, sys, group, sort string, info func(library.Game) scrape.Info) []int {
 	var out []int
 	for i, g := range games {
 		if inGroup(g, sys, group) && matches(g.Name+" "+g.ID, q) {
 			out = append(out, i)
 		}
 	}
+	// last puts games missing a key (empty) after the rest, keeping name order among them
+	last := func(a, b string, c int) int { return cmp.Or(cmp.Compare(boolInt(a == ""), boolInt(b == "")), c) }
 	switch sort {
-	case "favorites":
+	case "year":
 		slices.SortStableFunc(out, func(i, j int) int {
-			return cmp.Compare(boolInt(games[j].Favorite), boolInt(games[i].Favorite))
+			a, b := info(games[i]).Year, info(games[j]).Year
+			return last(a, b, cmp.Compare(a, b))
+		})
+	case "rating": // best first
+		slices.SortStableFunc(out, func(i, j int) int {
+			return cmp.Compare(score(games[j], info(games[j])), score(games[i], info(games[i])))
+		})
+	case "genre":
+		slices.SortStableFunc(out, func(i, j int) int {
+			a, b := firstGenre(info(games[i])), firstGenre(info(games[j]))
+			return last(a, b, cmp.Compare(a, b))
 		})
 	case "recent":
 		slices.SortStableFunc(out, func(i, j int) int { return cmp.Compare(games[j].LastPlayed, games[i].LastPlayed) })
 	}
+	slices.SortStableFunc(out, func(i, j int) int { return cmp.Compare(boolInt(games[j].Favorite), boolInt(games[i].Favorite)) })
 	return out
 }
 

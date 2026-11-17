@@ -4,7 +4,7 @@
 //
 // auto reads the commits since the last tag (conventional commits):
 // "BREAKING CHANGE" or "type!:" → major, "feat:" → minor, anything else → patch.
-// With squash merges only the PR title counts, so the title's prefix drives the bump.
+// With squash merges only the PR title counts; a merge commit's body holds the PR title, which counts too.
 // If HEAD is already tagged it prints that tag and does nothing, so re-runs are safe.
 package main
 
@@ -33,7 +33,15 @@ func run(part string, push, dry bool) error {
 		fmt.Println(strings.Fields(cur)[0])
 		return nil
 	}
-	last, _ := git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*") // fails when there are no tags yet
+	// the highest tag, not the nearest ancestor: release tags sit on main's merge commits, which dev doesn't contain
+	tags, err := git("tag", "--list", "v[0-9]*", "--sort=-v:refname")
+	if err != nil {
+		return err
+	}
+	last := ""
+	if f := strings.Fields(tags); len(f) > 0 {
+		last = f[0]
+	}
 	rng := "HEAD"
 	if last != "" {
 		rng = last + "..HEAD"
@@ -63,7 +71,7 @@ func run(part string, push, dry bool) error {
 }
 
 var breaking = regexp.MustCompile(`(?m)^\w+(\([^)]*\))?!:|BREAKING[ -]CHANGE`)
-var feature = regexp.MustCompile(`^feat(\([^)]*\))?:`)
+var feature = regexp.MustCompile(`(?m)^feat(\([^)]*\))?:`)
 
 // next returns the version after last ("" when there are no tags: the first release is v0.1.0).
 func next(last, part string, msgs []string) (string, error) {
