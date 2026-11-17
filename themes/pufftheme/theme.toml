@@ -40,6 +40,7 @@ vignette = 0.35
 layout = "strip"
 show = ["image", "label", "maker", "year", "count", "description"]
 image = "images/controllers/{system}.png"
+logo = true              # the system's logo from ScreenScraper (Download missing media fetches it), else its controller
 item_width = 520
 item_height = 440
 gap = 10
@@ -69,10 +70,19 @@ position = "caption"
 # ---- item (the info pane; F1 / R2 opens it full screen) ---------------------
 [pane]
 position = "right"
-size = 420
-sections = ["art", "title", "details", "description"]
+size = 0.33              # a third of the window
+sections = ["system", "art", "title", "details", "description"]
 title_size = 26
 text_size = 15
+system_logo = true       # the system's logo from ScreenScraper (Download missing media fetches it), else its controller
+shadow = 0.8             # full height, edge to edge (fill, the default); the shadow lifts it off the wall
+
+[pane.art]               # the game's picture and video
+height = 0.42
+radius = 4
+border = 1
+border_color = "#c9ab7940"
+background = "#0c0b0a"
 
 # ---- window shapes ---------------------------------------------------------
 [aspect."4:3".systems]
@@ -83,9 +93,6 @@ item_height = 360
 position = "bottom"
 size = 200
 sections = ["title", "details", "description"]
-
-[aspect."16:10".pane]
-size = 380
 
 [aspect."1:1".systems]
 layout = "grid"

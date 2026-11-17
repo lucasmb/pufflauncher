@@ -30,8 +30,8 @@ vignette = 0.55
 
 [pane]
 position = "right"   # video, mix image or cover on top, then the info
-size = 440
-sections = ["art", "title", "details", "media", "description"]
+size = 0.33          # a third of the window
+sections = ["system", "art", "title", "details", "media", "description"]
 
 # Behind the ring: the selected game's fan art (or screenshot), cross-fading as you turn it.
 # Turn on "Fan art" / "Screenshot" in settings (What to download) to get them.

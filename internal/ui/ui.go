@@ -9,6 +9,7 @@ import (
 	"image"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,7 @@ type app struct {
 	// theme rendering state
 	arts            map[string]*boxArt
 	infos           map[string]*gameInfo // side pane data, reloaded with art
+	infoLoading     bool                 // loadInfos is reading the open system's info
 	artCh           chan artResult
 	artGen          int
 	open            map[int]float64 // shown index -> how far its box is turned/lifted (0..1)
@@ -97,6 +99,7 @@ type app struct {
 	canvas          *ebiten.Image // offscreen target when post effects are on
 	fx              *ebiten.Shader
 	bgImg, plankImg *ebiten.Image
+	paneImg         *ebiten.Image // the theme's [pane] image
 	wood            *ebiten.Image // generated plank texture, and what it was drawn for (see woodImg)
 	woodFor         woodKey
 	lampImg         *ebiten.Image            // see lamp
@@ -200,7 +203,15 @@ func (a *app) gameAt(gi int) library.Game {
 }
 
 func (a *app) refilter() {
-	a.shown = filter(a.lib.Games, a.query, a.system, a.group, a.sort)
+	if needsInfo(a.sort) {
+		a.loadInfos()
+	}
+	a.shown = filter(a.lib.Games, a.query, a.system, a.group, a.sort, func(g library.Game) scrape.Info {
+		if gi := a.infos[g.ID]; gi != nil {
+			return gi.info
+		}
+		return scrape.Info{} // still loading: sorted last for now
+	})
 	a.folders = nil
 	if a.group == "" && !flat(a.system) { // a console's subfolders come first, as entries
 		a.folders = folders(a.lib.Games, a.system)
@@ -260,7 +271,7 @@ func (a *app) applyTheme() {
 	a.titleFace = &text.GoTextFace{Source: src}
 	a.paneFace = &text.GoTextFace{Source: src}
 	a.captionFace = &text.GoTextFace{Source: src}
-	for _, img := range []*ebiten.Image{a.bgImg, a.plankImg} {
+	for _, img := range []*ebiten.Image{a.bgImg, a.plankImg, a.paneImg} {
 		if img != nil {
 			img.Deallocate()
 		}
@@ -275,7 +286,7 @@ func (a *app) applyTheme() {
 		a.decorImgs = append(a.decorImgs, a.themeImage(p))
 	}
 	a.sysImgs = nil
-	a.bgImg, a.plankImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank)
+	a.bgImg, a.plankImg, a.paneImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank), a.themeImage(th.Pane.Image)
 	a.resetArt()
 	a.scroll = 0
 	a.flipID = "" // a new theme may not flip: start front side up
@@ -333,7 +344,7 @@ func (a *app) Update() error {
 		return nil
 	}
 	if pressed("rescan") {
-		a.rescan()
+		a.rescan("")
 	}
 	if !a.opened {
 		a.updateSystems(in)
@@ -353,17 +364,29 @@ func (a *app) Update() error {
 		a.leaveLibrary()
 		return nil
 	}
+	if d := b2i(pressed("nextsys")) - b2i(pressed("prevsys")); d != 0 {
+		a.switchSystem(d)
+		return nil
+	}
 	if pressed("sort") {
 		a.sort = sorts[(slices.Index(sorts, a.sort)+1)%len(sorts)]
 		a.reorder()
 		a.status = "Sorted by " + sortNames[a.sort]
 	}
-	if pressed("favorite") {
+	if fav, rate := pressed("favorite"), pressed("rate"); fav || rate {
 		a.syncLib()                                                // first, so the save can't undo a terminal scan
-		if len(a.shown) > 0 && a.shown[a.sel] < len(a.lib.Games) { // folders can't be favorites
+		if len(a.shown) > 0 && a.shown[a.sel] < len(a.lib.Games) { // folders can't be favorites or rated
 			g := &a.lib.Games[a.shown[a.sel]]
-			g.Favorite = !g.Favorite
-			a.status = map[bool]string{true: "Added to favorites: ", false: "Removed from favorites: "}[g.Favorite] + g.Name
+			if fav {
+				g.Favorite = !g.Favorite
+				a.status = map[bool]string{true: "Added to favorites: ", false: "Removed from favorites: "}[g.Favorite] + g.Name
+			} else {
+				g.Stars = nextRating(g.Stars)
+				a.status = fmt.Sprintf("Your rating for %s: %g / 5 stars", g.Name, g.Stars)
+				if g.Stars == 0 {
+					a.status = "Your rating for " + g.Name + ": not rated"
+				}
+			}
 			a.reorder()
 			if err := a.lib.Save(); err != nil {
 				a.status = "Could not save the library: " + err.Error()
@@ -542,9 +565,10 @@ func (a *app) syncLib() {
 }
 
 // scrapeArt downloads missing art, manuals, videos and info in the background, with
-// the providers chosen in settings, for the games of system sys ("" = all); boxes and the
-// side pane update as media arrives. Caller holds a.mu.
-func (a *app) scrapeArt(sys string) {
+// the providers chosen in settings, for the games of system sys ("" = all), or only game
+// one when it is set; force downloads everything again, replacing what was downloaded
+// before. Boxes and the side pane update as media arrives. Caller holds a.mu.
+func (a *app) scrapeArt(sys string, one *library.Game, force bool) {
 	providers := scrape.Providers(a.cfg.Scrapers, a.lib.CacheDir)
 	if len(providers) == 0 {
 		a.status = "Can't scrape with " + a.cfg.Scrapers.Use + ": " + scrape.NotReady(a.cfg.Scrapers, a.cfg.Scrapers.Use)
@@ -555,18 +579,44 @@ func (a *app) scrapeArt(sys string) {
 	}
 	var games []library.Game
 	for _, g := range a.lib.Games {
-		if sys == "" || g.Sys() == sys {
+		if (sys == "" || g.Sys() == sys) && (one == nil || g.ID == one.ID) {
 			games = append(games, g)
 		}
 	}
 	artDirs := append([]string(nil), a.cfg.AssetDirs...)
 	want := scrape.Want(a.cfg.Scrapers)
-	a.status = "Looking for missing media (" + cmp.Or(label(sys), "all systems") + ")…"
+	what := cmp.Or(label(sys), "all systems")
+	if one != nil {
+		what = one.Name
+	}
+	a.status = map[bool]string{false: "Looking for missing media (", true: "Downloading all media again ("}[force] + what + ")…"
 	slog.Info("scrape started", "providers", a.cfg.Scrapers.Order, "use", a.cfg.Scrapers.Use, "want", want)
+	systems := []string{sys}
+	if sys == "" {
+		systems = slices.Clone(a.present)
+	}
+	dir := a.mediaDir()
 	go func() {
 		defer a.scraping.Store(false)
 		var lastErr error
-		found := scrape.Missing(context.Background(), games, artDirs, a.lib.CacheDir, providers, want,
+		if n, err := scrape.SystemLogos(context.Background(), providers, systems, dir); err != nil {
+			lastErr = err
+		} else if n > 0 {
+			a.mu.Lock()
+			for k, img := range a.sysImgs { // show the new logos
+				if strings.HasPrefix(k, logoKey) {
+					if img != nil {
+						img.Deallocate()
+					}
+					delete(a.sysImgs, k)
+				}
+			}
+			a.mu.Unlock()
+		}
+		found := scrape.Missing(context.Background(), games, artDirs, dir, providers, want, force,
+			func(done, total int, g library.Game) {
+				a.setStatus(fmt.Sprintf("Media %d/%d: looking up %s (%s)…", done+1, total, g.Name, filepath.Base(g.Path)))
+			},
 			func(done, total int, g library.Game, err error) {
 				a.mu.Lock()
 				defer a.mu.Unlock()
@@ -574,9 +624,9 @@ func (a *app) scrapeArt(sys string) {
 					lastErr = err
 				}
 				a.status = fmt.Sprintf("Media %d/%d: %s", done, total, g.Name)
-				key := library.ArtKey(g)
+				key := library.MediaFolder(g)
 				for _, o := range a.lib.Games { // reload art and info for every version of this game
-					if library.ArtKey(o) == key {
+					if library.MediaFolder(o) == key {
 						a.dropArt(o.ID) // frees its images; they reload with the new media
 						delete(a.infos, o.ID)
 					}
@@ -590,8 +640,9 @@ func (a *app) scrapeArt(sys string) {
 	}()
 }
 
-// rescan runs Library.Scan on a copy so the UI keeps drawing. Caller holds a.mu.
-func (a *app) rescan() {
+// rescan runs Library.ScanSystem on a copy so the UI keeps drawing, showing each path as it
+// is looked at; sys "" scans every system. Caller holds a.mu.
+func (a *app) rescan(sys string) {
 	bin, binErr := a.bin() // without ScummVM, DOS and SNES games still scan
 	if !a.busy.CompareAndSwap(false, true) {
 		return
@@ -599,10 +650,12 @@ func (a *app) rescan() {
 	roots := append([]string(nil), a.cfg.GameDirs...)
 	tmp := *a.lib
 	tmp.Games = append([]library.Game(nil), a.lib.Games...)
-	a.status = "Scanning…"
+	a.status = "Scanning " + cmp.Or(label(sys), "all systems") + "…"
+	tmp.OnScan = func(p string) { a.setStatus("Scanning: " + p) }
 	go func() {
 		defer a.busy.Store(false)
-		skipped, err := tmp.Scan(bin, roots)
+		skipped, err := tmp.ScanSystem(bin, roots, sys)
+		tmp.OnScan = nil
 		if err == nil {
 			err = tmp.Save()
 		}
@@ -649,6 +702,14 @@ func sourceLabel(g library.Game) string {
 		return fav(g) + strings.ToUpper(strings.TrimPrefix(filepath.Ext(g.Path), "."))
 	}
 	return fav(g) + "Folder"
+}
+
+// nextRating is the rating after s: half a star more, and after 5 back to not rated (0).
+func nextRating(s float64) float64 {
+	if s >= 5 {
+		return 0
+	}
+	return math.Floor(s*2)/2 + 0.5
 }
 
 func fav(g library.Game) string {

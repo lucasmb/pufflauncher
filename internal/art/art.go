@@ -1,7 +1,8 @@
 // Package art finds and decodes box art (covers and spines) on disk.
 //
-// For a game it looks, case-insensitively, for <key>.<ext> (cover) and <key>-spine.<ext>
-// where key is the game id, its name, or the archive/folder name, in every art folder;
+// For a game it looks, case-insensitively, in every art folder for <system>/<game>/cover.<ext>
+// and spine.<ext> (see library.MediaFolder), then for <key>.<ext> (cover) and <key>-spine.<ext>
+// where key is the game id, its name, or the archive/folder name;
 // in the game's own folder it also accepts cover.<ext>, box.<ext> and spine.<ext>.
 package art
 
@@ -37,22 +38,19 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 			own = filepath.Dir(g.Path)
 		}
 	}
-	look := func(dir string, names []string) string {
-		idx := index(dir)
-		for _, n := range names {
-			for _, e := range exts {
-				if p, ok := idx[strings.ToLower(n+e)]; ok {
-					return p
-				}
-			}
-		}
-		return ""
-	}
+	look := func(dir string, names []string) string { return Lookup(dir, names, exts) }
 	spines := make([]string, len(keys))
 	for i, k := range keys {
 		spines[i] = k + "-spine"
 	}
 	for _, d := range artDirs {
+		mine := filepath.Join(d, library.MediaFolder(g)) // <system>/<game>/cover.png, as downloads are kept
+		if cover == "" {
+			cover = look(mine, []string{"cover"})
+		}
+		if spine == "" {
+			spine = look(mine, []string{"spine"})
+		}
 		if cover == "" {
 			cover = look(d, keys)
 		}
@@ -69,6 +67,20 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 		}
 	}
 	return cover, spine
+}
+
+// Lookup is the first file in dir named name+ext for names in order and exts, in any case;
+// "" if none. It reads dir's cached listing (see index), not one stat per name.
+func Lookup(dir string, names, exts []string) string {
+	idx := index(dir)
+	for _, n := range names {
+		for _, e := range exts {
+			if p, ok := idx[strings.ToLower(n+e)]; ok {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 // index maps lower-cased file names in dir to their paths. Listings are cached until the

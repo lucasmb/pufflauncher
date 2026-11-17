@@ -49,8 +49,8 @@ func TestUserTheme(t *testing.T) {
 		}
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[pane]\nposition = \"bottom\"\nsections = [\"media\", \"art\"]\n"), 0o644)
-	if th, err := Load("mine", []string{d}, ""); err != nil || th.Pane.Position != PaneBottom || th.Pane.Size != 340 ||
-		!slices.Equal(th.Pane.Sections, []string{"media", "art"}) || len(PaneSections) != 5 {
+	if th, err := Load("mine", []string{d}, ""); err != nil || th.Pane.Position != PaneBottom || th.Pane.Size != 0.33 ||
+		!slices.Equal(th.Pane.Sections, []string{"media", "art"}) || len(PaneSections) != 6 {
 		t.Fatalf("pane: %+v %v", th.Pane, err)
 	}
 	os.WriteFile(filepath.Join(d, "mine", "theme.toml"), []byte("[pane]\nsections = [\"clock\"]\n"), 0o644)

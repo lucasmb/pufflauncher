@@ -7,6 +7,7 @@ import (
 
 	"github.com/lucasmb/pufflauncher/internal/config"
 	"github.com/lucasmb/pufflauncher/internal/library"
+	"github.com/lucasmb/pufflauncher/internal/scrape"
 	"github.com/lucasmb/pufflauncher/internal/theme"
 )
 
@@ -14,25 +15,40 @@ func TestFilter(t *testing.T) {
 	gs := []library.Game{{ID: "comi", Name: "The Curse of Monkey Island"}, {ID: "dig", Name: "The Dig", LastPlayed: 5},
 		{ID: "monsters", Name: "Hollywood Monsters", Favorite: true, LastPlayed: 9}, {ID: "mario", Name: "Mario", System: library.SNES},
 		{ID: "mario-es", Name: "Mario (ES)", System: library.SNES, Group: "translations"}, {ID: "gone", Name: "Gone", Missing: true}}
-	if got := filter(gs, "monkey CURSE", library.ScummVM, "", ""); !reflect.DeepEqual(got, []int{0}) {
+	if got := filter(gs, "monkey CURSE", library.ScummVM, "", "", noInfo); !reflect.DeepEqual(got, []int{0}) {
 		t.Fatalf("got %v", got)
 	}
-	if got := filter(gs, "", library.ScummVM, "", ""); !reflect.DeepEqual(got, []int{0, 1, 2}) {
-		t.Fatalf("empty query should match the system's games, got %v", got)
+	if got := filter(gs, "", library.ScummVM, "", "", noInfo); !reflect.DeepEqual(got, []int{2, 0, 1}) {
+		t.Fatalf("empty query should match the system's games, favorites first, got %v", got)
 	}
-	if got := filter(gs, "", library.SNES, "", ""); !reflect.DeepEqual(got, []int{3}) {
+	if got := filter(gs, "", library.SNES, "", "", noInfo); !reflect.DeepEqual(got, []int{3}) {
 		t.Fatalf("snes: got %v", got)
 	}
-	if got := filter(gs, "", library.SNES, "translations", ""); !reflect.DeepEqual(got, []int{4}) {
+	if got := filter(gs, "", library.SNES, "translations", "", noInfo); !reflect.DeepEqual(got, []int{4}) {
 		t.Fatalf("snes translations: got %v", got)
 	}
-	if got := filter(gs, "", library.ScummVM, "", "favorites"); !reflect.DeepEqual(got, []int{2, 0, 1}) {
-		t.Fatalf("favorites first: got %v", got)
+	// year, your stars over the scraped score, genre; games without info last; favorites still first
+	infos := map[string]scrape.Info{"comi": {Year: "1997", Score: "17", Genre: "Adventure / Point and Click"}, "dig": {Year: "1995", Genre: "Action"}}
+	info := func(g library.Game) scrape.Info { return infos[g.ID] }
+	gs[1].Stars = 5 // 20 out of 20
+	for sort, want := range map[string][]int{"year": {2, 1, 0}, "rating": {2, 1, 0}, "genre": {2, 1, 0}} {
+		if got := filter(gs, "", library.ScummVM, "", sort, info); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", sort, got, want)
+		}
 	}
-	if got := filter(gs, "", library.ScummVM, "", "recent"); !reflect.DeepEqual(got, []int{2, 1, 0}) {
+	gs[2].Favorite = false
+	for sort, want := range map[string][]int{"year": {1, 0, 2}, "rating": {1, 0, 2}, "genre": {1, 0, 2}} {
+		if got := filter(gs, "", library.ScummVM, "", sort, info); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s, no favorite: got %v, want %v", sort, got, want)
+		}
+	}
+	gs[2].Favorite = true
+	if got := filter(gs, "", library.ScummVM, "", "recent", noInfo); !reflect.DeepEqual(got, []int{2, 1, 0}) {
 		t.Fatalf("recent first: got %v", got)
 	}
 }
+
+func noInfo(library.Game) scrape.Info { return scrape.Info{} }
 
 func TestMove(t *testing.T) {
 	// 7 items, 3 cols:  0 1 2 / 3 4 5 / 6
@@ -81,5 +97,20 @@ func TestFolders(t *testing.T) {
 	a.refilter()
 	if len(a.shown) != 1 || a.gameAt(a.shown[0]).Name != "Doom" {
 		t.Fatalf("dos: %v", a.shown)
+	}
+}
+
+// F9 steps half a star at a time, 0 → 0.5 → … → 5 → 0.
+func TestNextRating(t *testing.T) {
+	s, got := 0.0, []float64{}
+	for range 11 {
+		s = nextRating(s)
+		got = append(got, s)
+	}
+	if want := []float64{0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 0}; !slices.Equal(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	if nextRating(3) != 3.5 { // whole stars saved by older versions carry on
+		t.Fatal("from 3")
 	}
 }

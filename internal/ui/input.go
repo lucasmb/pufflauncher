@@ -68,6 +68,9 @@ var actions = []action{
 	{"rescan", "Rescan folders", keys{ebiten.KeyF5}, nil},
 	{"sort", "Change sort", keys{ebiten.KeyF6}, pads{ebiten.StandardGamepadButtonFrontTopLeft}},
 	{"favorite", "Favorite", keys{ebiten.KeyF7}, pads{ebiten.StandardGamepadButtonFrontTopRight}},
+	{"rate", "Rate (your stars)", keys{ebiten.KeyF9}, nil},
+	{"prevsys", "Previous system", keys{ebiten.KeyF10}, nil},
+	{"nextsys", "Next system", keys{ebiten.KeyF12}, pads{ebiten.StandardGamepadButtonFrontBottomLeft}},
 	{"fullscreen", "Fullscreen", keys{ebiten.KeyF11}, nil},
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/lucasmb/pufflauncher/internal/art"
 	"github.com/lucasmb/pufflauncher/internal/library"
+	"github.com/lucasmb/pufflauncher/internal/scrape"
 	"github.com/lucasmb/pufflauncher/internal/theme"
 )
 
@@ -133,6 +134,21 @@ func (a *app) leaveLibrary() {
 	a.system, a.sysSel = "", max(slices.Index(a.present, a.system), 0)
 	a.syncTheme()
 	a.refilter()
+}
+
+// switchSystem opens the library of the system d places on from the open one in the
+// systems page's order, wrapping around. Caller holds a.mu.
+func (a *app) switchSystem(d int) {
+	ps := a.picks()
+	if len(ps) < 2 {
+		return
+	}
+	i := slices.IndexFunc(ps, func(p pick) bool { return p.system == a.system })
+	a.sysSel = mod(i+d, len(ps)) // i is -1 if the open system went away: d=1 opens the first
+	a.system, a.flipOn = ps[a.sysSel].system, false
+	a.syncTheme()
+	a.openGroup("")
+	a.status = ps[a.sysSel].label
 }
 
 // updateSystems handles input on the pick page: Enter or a click opens the row, Esc goes
@@ -274,10 +290,13 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 			}
 		}
 		var img *ebiten.Image
+		lbl := p.label
 		if a.sysShows("image") {
 			img = a.sysImage(p.system)
+			if l := a.sysLogo(p.system); th.Systems.Logo && l != nil {
+				img, lbl = l, "" // the logo is the name
+			}
 		}
-		lbl := p.label
 		if !a.sysShows("label") && img != nil {
 			lbl = ""
 		}
@@ -371,12 +390,29 @@ func fitIn(img *ebiten.Image, maxW, maxH float64) (w, h float64) {
 
 // sysImage is system sys's picture from the theme ([systems] image), or nil. Loaded once per theme.
 // shortcut: decoded on the UI thread on first draw; fine for a few dozen small pictures, move to the art loader if themes ship big ones.
-func (a *app) sysImage(sys string) *ebiten.Image {
-	if img, ok := a.sysImgs[sys]; ok {
+func (a *app) sysImage(sys string) *ebiten.Image { return a.sysImageOf(sys, a.th.Systems.Image) }
+
+// sysImageOf is sysImage for another path pattern (the pane's system_image).
+func (a *app) sysImageOf(sys, pattern string) *ebiten.Image {
+	key := strings.ReplaceAll(pattern, "{system}", sys)
+	return a.onceImage(key, a.th.Asset(key))
+}
+
+// sysLogo is system sys's logo downloaded from ScreenScraper, or nil.
+func (a *app) sysLogo(sys string) *ebiten.Image {
+	return a.onceImage(logoKey+sys, scrape.Logo(a.mediaDir(), sys))
+}
+
+// logoKey prefixes downloaded system logos in sysImgs, so a scrape can drop just those.
+const logoKey = "logo:"
+
+// onceImage decodes picture p ("" or missing: nil) the first time key is asked for.
+func (a *app) onceImage(key, p string) *ebiten.Image {
+	if img, ok := a.sysImgs[key]; ok {
 		return img
 	}
 	var img *ebiten.Image
-	if p := a.th.Asset(strings.ReplaceAll(a.th.Systems.Image, "{system}", sys)); p != "" {
+	if p != "" {
 		if _, err := os.Stat(p); err == nil { // themes may picture only some systems
 			if m, err := art.Decode(p, 1024); err != nil {
 				a.status = "theme image: " + err.Error()
@@ -388,6 +424,6 @@ func (a *app) sysImage(sys string) *ebiten.Image {
 	if a.sysImgs == nil {
 		a.sysImgs = map[string]*ebiten.Image{}
 	}
-	a.sysImgs[sys] = img
+	a.sysImgs[key] = img
 	return img
 }

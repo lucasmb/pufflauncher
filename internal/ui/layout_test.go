@@ -39,6 +39,41 @@ func TestFitShelf(t *testing.T) {
 	}
 }
 
+// Full zoom puts three games on a row (or one row in the view, for tall narrow spines).
+func TestZoom(t *testing.T) {
+	for _, name := range []string{"default", "showcase", "retro-shelf"} {
+		th, _ := theme.Load(name, nil, "")
+		a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{Games: make([]library.Game, 500)},
+			system: library.ScummVM, opened: true, cfg: &config.Config{Zoom: 1}}
+		a.fitShelf()
+		cols, fits := a.computeCols(), a.rowH() <= a.gridBottom()-a.gridTop()
+		if a.boxK <= 1 || cols < 3 || !fits || (cols > 3 && name != "retro-shelf") {
+			t.Fatalf("%s: boxK %v cols %d fits %v", name, a.boxK, cols, fits)
+		}
+		a.cfg.Zoom = -1 // the theme's own: none
+		if a.fitShelf(); a.boxK != 1 {
+			t.Fatalf("%s: boxK %v without zoom", name, a.boxK)
+		}
+	}
+}
+
+// The list layout keeps one column; zoom grows its rows (and text) up to 3×.
+func TestListZoom(t *testing.T) {
+	th, err := theme.Load("list", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{Games: make([]library.Game, 50)},
+		system: library.ScummVM, opened: true, cfg: &config.Config{Zoom: 0}}
+	a.fitShelf()
+	small := a.rowH()
+	a.cfg.Zoom = 1
+	a.fitShelf()
+	if a.computeCols() != 1 || a.shelf() || a.boxK != 3 || a.rowH() != 3*small {
+		t.Fatalf("cols %d shelf %v boxK %v rowH %v (was %v)", a.computeCols(), a.shelf(), a.boxK, a.rowH(), small)
+	}
+}
+
 // Sideways spines (SNES) stand up with their left edge at the bottom; upright ones are kept.
 func TestUpright(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 3, 1)) // a 3×1 strip: red, green, blue
@@ -87,15 +122,17 @@ func TestWoodImage(t *testing.T) {
 
 func TestRegions(t *testing.T) {
 	for name, want := range map[string]string{
-		"ActRaiser (USA)":                   "usa",
-		"Alcahest (Japan)":                  "japan",
-		"Super Mario World (USA, Europe)":   "usa europe",
-		"Tetris (World) (Rev 1)":            "world",
+		"ActRaiser (USA)":                   "us",
+		"Alcahest (Japan)":                  "jp",
+		"Super Mario World (USA, Europe)":   "us eu",
+		"Tetris (World) (Rev 1)":            "un",
 		"Indiana Jones (CD/DOS/English)":    "",
-		"Zelda (E) [!]":                     "europe",
+		"Zelda (E) [!]":                     "eu",
 		"Day of the Tentacle":               "",
-		"Wario Land (Japan, USA) (Japan) ":  "japan usa",
-		"Unreleased (Proto) (Unknown, USA)": "usa",
+		"Wario Land (Japan, USA) (Japan) ":  "jp us",
+		"Probotector (Germany) (En,De)":     "de",
+		"Rayman (Europe) (En,Fr,De,Es,It)":  "eu",
+		"Unreleased (Proto) (Unknown, USA)": "us",
 	} {
 		if got := strings.Join(regions(name), " "); got != want {
 			t.Errorf("%q: %q, want %q", name, got, want)

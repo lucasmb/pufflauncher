@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +35,12 @@ type row struct {
 	isDir        bool               // edit value is a folder path (Tab completes)
 	commit       func(string) error // validates and stores an edit; nil = store as-is
 	hint         string             // replaces the default key hint for this row
+	slide        func(float64)      // a slider: drawn as a bar filled to frac; a click on it sets 0..1
+	frac         float64
 }
+
+// Version is the build's version, shown in settings; main sets it.
+var Version = "dev"
 
 type menu struct {
 	open        bool
@@ -47,6 +53,8 @@ type menu struct {
 	dirsChanged bool                // game folders changed: rescan on close
 	page        int                 // open settings page, 1-based; 0 = the list of pages
 	scrapeSys   string              // system "Download missing media" is for; "" = all
+	confirm     string              // label of the row waiting for a second Enter; "" = none
+	game        *library.Game       // the game selected when the menu opened; nil = none (or a folder)
 	cores       map[string][]string // installed RetroArch cores per system, see coresOf
 	capture     string              // action waiting for its new key or button; "" = none
 }
@@ -72,7 +80,8 @@ func (a *app) menuRows() []row {
 		return append(rows,
 			row{label: "", header: true},
 			row{label: "Close", ok: a.closeMenu, hint: "Enter: save settings and close (also Esc / Tab)"},
-			row{label: "Quit pufflauncher", ok: func() { a.closeMenu(); a.quit = true }})
+			row{label: "Quit pufflauncher", ok: func() { a.closeMenu(); a.quit = true }},
+			row{label: "pufflauncher " + Version, header: true})
 	}
 	return pages[m.page-1].rows
 }
@@ -128,7 +137,16 @@ func (a *app) menuPages() []page {
 				a.applyTheme()
 			}})
 	}
+	zoomVal := fmt.Sprintf("%.0f%%", a.zoom()*100)
+	if c.Zoom < 0 {
+		zoomVal += " (theme)"
+	}
+	setZoom := func(z float64) { c.Zoom = min(max(z, 0), 1) }
 	rows = append(rows, []row{
+		{label: "Library zoom", value: zoomVal, frac: a.zoom(), slide: setZoom,
+			hint: "←→ or click the bar: bigger or smaller games (100% = three to a row) · Ctrl+wheel in a library · Delete: the theme's own",
+			step: func(d int) { setZoom(math.Round(a.zoom()*10+float64(d)) / 10) },
+			del:  func() { c.Zoom = -1 }},
 		{label: "Start fullscreen", value: onOff[c.Fullscreen], ok: func() {
 			c.Fullscreen = !c.Fullscreen
 			ebiten.SetFullscreen(c.Fullscreen)
@@ -156,6 +174,18 @@ func (a *app) menuPages() []page {
 	rows = a.dirRows("Game folders (each holds scummvm/, dos/, snes/, psx/… as in ES-DE)", &c.GameDirs, true)
 	rows = append(rows, a.dirRows("Art folders (covers, spines)", &c.AssetDirs, false)...)
 	rows = append(rows, a.dirRows("Extra theme folders", &c.ThemeDirs, false)...)
+	var media string
+	rows = append(rows, row{label: "Downloaded media", header: true},
+		row{label: cmp.Or(c.MediaDir, "art/ in the cache folder"), value: map[bool]string{true: "default", false: "✕"}[c.MediaDir == ""], edit: &media, isDir: true,
+			hint: "Enter: pick the folder new downloads go to (existing files are not moved)   Delete: back to the cache folder",
+			del:  func() { c.MediaDir = "" },
+			commit: func(s string) error {
+				abs, err := config.CleanDir(s)
+				if err == nil {
+					c.MediaDir = abs
+				}
+				return err
+			}})
 
 	pages = append(pages, page{"Folders", rows})
 	pages = append(pages, page{"Emulators", a.emulatorRows()})
@@ -202,24 +232,60 @@ func (a *app) menuPages() []page {
 	}
 	rows = append(rows,
 		row{label: "Scrape with", value: "‹ " + cmp.Or(sc.Use, "all, in order") + " ›",
-			hint: "←→: pick one provider or all · one provider only fills gaps, it never replaces art",
+			hint: "←→: pick one provider or all · downloads fill gaps; Media and scanning can replace media",
 			step: func(d int) { sc.Use = uses[(useIdx+d+len(uses))%len(uses)] }},
 	)
 	pages = append(pages, page{"Scraping", rows})
 
-	sys := a.menu.scrapeSys
+	sys, m := a.menu.scrapeSys, &a.menu
 	targets := append([]string{""}, a.present...)
-	pages = append(pages, page{"Media and scanning", []row{
+	n := 0
+	var games []library.Game
+	if a.lib != nil {
+		games = a.lib.Games
+	}
+	for _, g := range games {
+		if (sys == "" || g.Sys() == sys) && !g.Missing {
+			n++
+		}
+	}
+	// twice: the first Enter only asks, as it spends quota and replaces media
+	confirmed := func(label string, run func()) func() {
+		return func() {
+			if m.confirm != label {
+				m.confirm = label
+				return
+			}
+			m.confirm = ""
+			a.closeMenu()
+			run()
+		}
+	}
+	again := fmt.Sprintf("Download all media again for %s (%d games)", cmp.Or(label(sys), "all systems"), n)
+	rows = []row{
+		{label: "Which games", header: true},
+		{label: "System", value: "‹ " + cmp.Or(label(sys), "all systems") + " ›",
+			hint: "←→: download media and rescan for every system, or just one",
+			step: func(d int) { a.menu.scrapeSys, m.confirm = cycle(targets, sys, d), "" }},
+		{label: "Provider", value: "‹ " + cmp.Or(sc.Use, "all, in order") + " ›",
+			hint: "←→: scrape with one provider, or all in the Scraping page's order (the first that has a picture wins)",
+			step: func(d int) { sc.Use, m.confirm = uses[(useIdx+d+len(uses))%len(uses)], "" }},
 		{label: "Media (online)", header: true},
-		{label: "Download for", value: "‹ " + cmp.Or(label(sys), "all systems") + " ›",
-			hint: "←→: download media for every system, or just one",
-			step: func(d int) { a.menu.scrapeSys = cycle(targets, sys, d) }},
-		{label: "Download missing box art and media", ok: func() { a.closeMenu(); a.scrapeArt(sys) },
-			hint: "Enter: look up only what is still missing (with the Scraping page's providers) · never re-downloads · does not rescan"},
+		{label: "Download missing box art and media", ok: func() { a.closeMenu(); a.scrapeArt(sys, nil, false) },
+			hint: "Enter: look up only what is still missing · never re-downloads · does not rescan"},
+		{label: again, value: map[bool]string{true: "Enter again to start"}[m.confirm == again], ok: confirmed(again, func() { a.scrapeArt(sys, nil, true) }),
+			hint: "Enter twice: look every game up again and replace its downloaded media (your own art folders stay) · uses your daily quota"},
+	}
+	if g := m.game; g != nil {
+		one := "Download all media again for " + g.Name
+		rows = append(rows, row{label: one, value: map[bool]string{true: "Enter again to start"}[m.confirm == one],
+			ok:   confirmed(one, func() { a.scrapeArt(g.Sys(), g, true) }),
+			hint: "Enter twice: look up the selected game again and replace its downloaded media, for all its versions"})
+	}
+	pages = append(pages, page{"Media and scanning", append(rows,
 		row{label: "Games (on disk)", header: true},
-		row{label: "Rescan game folders", ok: func() { a.closeMenu(); a.rescan() },
-			hint: "Enter: find added and removed games in your game folders (also F5) · downloads nothing"},
-	}})
+		row{label: "Rescan " + cmp.Or(label(sys), "all systems"), ok: func() { a.closeMenu(); a.rescan(sys) },
+			hint: "Enter: find added and removed games of the system picked above (F5 rescans all) · downloads nothing"})})
 	return pages
 }
 
@@ -348,6 +414,10 @@ func mask(s string) string {
 
 func (a *app) openMenu() {
 	a.menu = menu{open: true, sel: 1, scrapeSys: a.system}
+	if a.opened && len(a.shown) > 0 && a.shown[a.sel] < len(a.lib.Games) {
+		g := a.lib.Games[a.shown[a.sel]]
+		a.menu.game = &g
+	}
 }
 
 // closeMenu saves the config and rescans if game folders changed. Caller holds a.mu.
@@ -363,7 +433,7 @@ func (a *app) closeMenu() {
 	a.resetArt() // art folders may have changed
 	a.refreshPresent()
 	if a.menu.dirsChanged {
-		a.rescan()
+		a.rescan("")
 	}
 }
 
@@ -544,6 +614,12 @@ func completeDir(p string) string {
 // menuGeom is where the settings panel and its rows are, shared by drawing and mouse input.
 type menuGeom struct{ px, pw, top, bottom, listTop, listBottom, lineH float64 }
 
+// slider is the horizontal span of a slider row's bar, left of its value.
+func (g menuGeom) slider() (x0, x1 float64) {
+	x1 = g.px + g.pw - g.lineH*4.2
+	return x1 - g.lineH*6, x1
+}
+
 func (a *app) menuGeom() menuGeom {
 	th := a.th
 	pw := min(a.px(760), float64(a.w)-a.px(th.Pad*2))
@@ -593,7 +669,12 @@ func (a *app) menuMouse(rows []row, moveSel func(int)) {
 	m.sel = i
 	r := rows[i]
 	right := g.px + g.pw - a.px(24) // values are right-aligned here
+	sx0, sx1 := g.slider()
 	switch {
+	case r.slide != nil && x >= sx0-a.px(8) && x <= sx1+a.px(8):
+		r.slide((x - sx0) / (sx1 - sx0))
+	case r.slide != nil:
+		r.step(1)
 	case r.del != nil && x > right-a.px(40):
 		r.del()
 		m.sel = min(m.sel, len(a.menuRows())-1)
@@ -666,6 +747,16 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 		a.drawText(clip, label, a.font, px+a.px(24), y+a.px(6), th.Text)
 		vw, _ := measure(value, a.font)
 		a.drawText(clip, value, a.font, px+pw-a.px(24)-vw, y+a.px(6), th.Dim)
+		if r.slide != nil {
+			x0, x1 := g.slider()
+			cy, bh, kx := y+(lineH-a.px(4))/2, a.px(6), x0+(x1-x0)*r.frac
+			fillRound(clip, x0, cy-bh/2, x1-x0, bh, bh/2, dim(th.Dim, 0x50))
+			if kx > x0 {
+				fillRound(clip, x0, cy-bh/2, kx-x0, bh, bh/2, th.Accent)
+			}
+			vector.FillCircle(clip, float32(kx), float32(cy), float32(a.px(9)), th.Accent, true)
+			vector.FillCircle(clip, float32(kx), float32(cy), float32(a.px(4)), th.Panel, true)
+		}
 	}
 
 	hint := "↑↓ move   Enter: change   ←→: cycle   Del: remove folder   Esc/right-click: back   Tab: save & close"

@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/url"
@@ -47,7 +48,7 @@ func (l *Libretro) Find(ctx context.Context, g library.Game) (Result, error) {
 	if l.err != nil {
 		return Result{}, l.err
 	}
-	best := bestMatch(g.Name, l.names)
+	best := cmp.Or(bestMatch(library.Query(g), l.names), bestMatch(g.Name, l.names))
 	if best == "" {
 		return Result{}, ErrNotFound
 	}

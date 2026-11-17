@@ -111,6 +111,28 @@ func RetroArchCommand(bin, core, content string, extra ...string) *exec.Cmd {
 	return exec.Command(bin, append(append([]string{"-L", core}, extra...), content)...)
 }
 
+// Titles maps every game id scummvm knows ("sword2:sword2", and plain "sword2") to its
+// title, from --list-games; empty if scummvm can't be run.
+func Titles(bin string) map[string]string {
+	out, _ := exec.Command(bin, "--list-games").Output()
+	return parseTitles(out)
+}
+
+func parseTitles(out []byte) map[string]string {
+	m := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		id, title, _ := strings.Cut(line, " ")
+		if title = strings.TrimSpace(title); !strings.Contains(id, ":") || title == "" {
+			continue
+		}
+		m[id] = title
+		if _, short, _ := strings.Cut(id, ":"); m[short] == "" {
+			m[short] = title
+		}
+	}
+	return m
+}
+
 // Match is one row of `scummvm --detect` output.
 type Match struct {
 	GameID      string // engine:gameid

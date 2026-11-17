@@ -103,6 +103,28 @@ func (a *app) bevel(dst *ebiten.Image, x, y, w, h, k float64) {
 	bar(x, y+h-e, w, e, black, 0x48)
 }
 
+// gloss is light caught on a glossy box face at (x, y, w×h): a soft sheet over its top left and
+// a brighter diagonal streak, k 0..1 strong.
+func (a *app) gloss(dst *ebiten.Image, x, y, w, h, k float64) {
+	if k <= 0 || w < 2 || h < 2 {
+		return
+	}
+	poly := func(alpha float64, pts ...[2]float64) {
+		var p vector.Path
+		for i, q := range pts {
+			if i == 0 {
+				p.MoveTo(float32(q[0]), float32(q[1]))
+			} else {
+				p.LineTo(float32(q[0]), float32(q[1]))
+			}
+		}
+		p.Close()
+		vector.FillPath(dst, &p, nil, pathOpts(dim(white, uint8(alpha*k))))
+	}
+	poly(0x1c, [2]float64{x, y}, [2]float64{x + w*0.8, y}, [2]float64{x, y + h*0.6})
+	poly(0x30, [2]float64{x + w*0.42, y}, [2]float64{x + w*0.58, y}, [2]float64{x, y + h*0.44}, [2]float64{x, y + h*0.32})
+}
+
 // glow is a soft halo of colour c round the w×h rect at (x, y); k (0..1) is its strength.
 func (a *app) glow(dst *ebiten.Image, x, y, w, h, k float64, c theme.Color) {
 	for i := 5; i >= 1 && k > 0.02; i-- { // stacked, so it is strongest next to the box

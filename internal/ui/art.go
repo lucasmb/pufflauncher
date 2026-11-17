@@ -60,8 +60,11 @@ func (a *app) thumbDir() string { return filepath.Join(a.lib.CacheDir, "thumbs")
 
 func (a *app) artDirs() []string {
 	// user art folders first, so they win over downloads
-	return append(append([]string(nil), a.cfg.AssetDirs...), scrape.Dir(a.lib.CacheDir))
+	return scrape.Dirs(a.cfg.AssetDirs, a.mediaDir())
 }
+
+// mediaDir is where downloaded media goes, see scrape.Dir.
+func (a *app) mediaDir() string { return scrape.Dir(a.cfg, a.lib.CacheDir) }
 
 // loadExtras starts loading g's back, disc, box texture and mix art, which only the selected
 // game shows (flipped over, in the info pane, or when it starts). Caller holds a.mu.
@@ -380,11 +383,11 @@ func (a *app) makeCover(g library.Game) *ebiten.Image {
 		fy := (h - fh) / 2
 		drawFolder(img, (w-fw)/2, fy, fw, fh, a.th.Accent)
 		lineH := a.px(a.th.FontSize * 1.25)
-		lines := wrap(g.Name, a.font, fw-a.px(20), 3)
-		ty := fy + fh*0.14 + (fh*0.86-float64(len(lines))*lineH)/2
+		lines := wrap(g.Name, a.font, fw*0.96-a.px(20), 3)
+		ty := fy + fh*folderFront + (fh*(0.96-folderFront)-float64(len(lines))*lineH)/2
 		for i, l := range lines {
 			lw, _ := measure(l, a.font)
-			a.drawText(img, l, a.font, (w-lw)/2, ty+float64(i)*lineH, a.th.Bg)
+			a.drawText(img, l, a.font, (w-fw*0.04-lw)/2, ty+float64(i)*lineH, a.th.Bg)
 		}
 		return img
 	}
@@ -407,15 +410,23 @@ func (a *app) makeCover(g library.Game) *ebiten.Image {
 func (a *app) makeSpine(g library.Game) *ebiten.Image {
 	w, h := a.px(a.box().SpineW), a.px(a.box().BoxH)
 	img := ebiten.NewImage(int(w), int(h))
-	img.Fill(gameColor(g.Name, 0.4))
+	body, dark := gameColor(g.Name, 0.4), gameColor(g.Name, 0.22)
+	if isFolder(g) { // a folder's spine is in the accent colour, its icon on the top cap
+		body, dark = lerp(a.th.Accent, black, 0.45), lerp(a.th.Accent, black, 0.65)
+	}
+	img.Fill(body)
 	// dark caps top and bottom, ruled off like a printed spine, with a maker's mark on the top one
 	top, foot, rule := w*1.1, w*0.5, a.px(1.5)
-	dark, line := gameColor(g.Name, 0.22), dim(a.th.Text, 0x70)
+	line := dim(a.th.Text, 0x70)
 	vector.FillRect(img, 0, 0, float32(w), float32(top), dark, false)
 	vector.FillRect(img, 0, float32(h-foot), float32(w), float32(foot), dark, false)
 	vector.FillRect(img, 0, float32(top), float32(w), float32(rule), line, false)
 	vector.FillRect(img, 0, float32(h-foot-rule), float32(w), float32(rule), line, false)
-	vector.FillCircle(img, float32(w/2), float32(top/2), float32(w*0.2), a.th.Accent, true)
+	if isFolder(g) {
+		drawFolder(img, w*0.14, top*0.22, w*0.72, top*0.56, a.th.Accent)
+	} else {
+		vector.FillCircle(img, float32(w/2), float32(top/2), float32(w*0.2), a.th.Accent, true)
+	}
 	// Title reads bottom-to-top, like most box spines, on up to two lines side by side.
 	f := &text.GoTextFace{Source: a.font.Source, Size: min(a.font.Size, w*0.36)}
 	room := h - top - foot - a.px(16)

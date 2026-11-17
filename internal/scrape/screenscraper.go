@@ -10,11 +10,13 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lucasmb/pufflauncher/internal/art"
 	"github.com/lucasmb/pufflauncher/internal/library"
 )
 
@@ -148,8 +150,8 @@ func pickText(ts []ssText, byRegion bool, prefs []string) string {
 	return ""
 }
 
-// ssDOS and ssWindows are ScreenScraper's PC systems, which have better art for most
-// ScummVM games than its ScummVM system.
+// ssDOS and ssWindows are ScreenScraper's PC systems. ScummVM games are looked up only there:
+// their PC boxes, not ScreenScraper's ScummVM entries, whose art is ScummVM-branded.
 const ssDOS, ssWindows = 135, 138
 
 func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error) {
@@ -157,28 +159,105 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 	if sys == 0 {
 		return Result{}, ErrNotFound // a system ScreenScraper doesn't have
 	}
-	if g.Sys() != library.ScummVM {
-		return s.find(ctx, g, sys)
+	systems := []int{sys}
+	if g.Sys() == library.ScummVM {
+		systems = []int{ssDOS, ssWindows}
 	}
-	for _, id := range []int{ssDOS, ssWindows, sys} {
-		if r, err := s.find(ctx, g, id); !errors.Is(err, ErrNotFound) {
-			return r, err
+	names := []string{library.Query(g)} // ScummVM's own title first: a folder may be named in any language
+	if t := library.Title(g.Name); t != names[0] {
+		names = append(names, t)
+	}
+	for _, name := range names {
+		for _, id := range systems {
+			if r, err := s.find(ctx, name, id); !errors.Is(err, ErrNotFound) {
+				return r, err
+			}
 		}
 	}
 	return Result{}, ErrNotFound
 }
 
-// find looks g up among ScreenScraper system sys's games.
-func (s *ScreenScraper) find(ctx context.Context, g library.Game, sys int) (Result, error) {
-	q := url.Values{
-		"devid": {s.DevID}, "devpassword": {s.DevPassword}, "softname": {"pufflauncher"},
-		"output": {"json"}, "systemeid": {strconv.Itoa(sys)},
-		"romtype": {"rom"}, "romnom": {library.Title(g.Name)},
-	}
+// query holds the credentials every API call takes.
+func (s *ScreenScraper) query() url.Values {
+	q := url.Values{"devid": {s.DevID}, "devpassword": {s.DevPassword}, "softname": {"pufflauncher"}, "output": {"json"}}
 	if s.User != "" {
 		q.Set("ssid", s.User)
 		q.Set("sspassword", s.Password)
 	}
+	return q
+}
+
+// Logo is system sys's downloaded logo in media folder dir (<system>/system-logo.png beside
+// its games' folders), or "" if it has none yet.
+func Logo(dir, sys string) string {
+	return art.Lookup(filepath.Join(dir, sys), []string{logoName}, imageExts)
+}
+
+const logoName = "system-logo"
+
+// SystemLogos downloads ScreenScraper's logo ("wheel") into dir/<system>/ for each of systems
+// (folder names) that ScreenScraper has and that has none yet, with one list call for all of
+// them. It returns how many it got.
+func (s *ScreenScraper) SystemLogos(ctx context.Context, systems []string, dir string) (got int, err error) {
+	todo := map[int]string{}
+	for _, sys := range systems {
+		if id := library.SystemOf(sys).SSID; id != 0 && Logo(dir, sys) == "" {
+			todo[id] = sys
+		}
+	}
+	if len(todo) == 0 {
+		return 0, nil
+	}
+	b, err := s.call(ctx, s.Base+"/systemesListe.php?"+s.query().Encode())
+	if err != nil {
+		return 0, err
+	}
+	var resp struct {
+		Response struct {
+			Systemes []struct {
+				ID     int `json:"id"`
+				Medias []struct {
+					Type   string `json:"type"`
+					Region string `json:"region"`
+					URL    string `json:"url"`
+				} `json:"medias"`
+			} `json:"systemes"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return 0, fmt.Errorf("ScreenScraper systems list: %w", err)
+	}
+	for _, sy := range resp.Response.Systemes {
+		sys, ok := todo[sy.ID]
+		if !ok {
+			continue
+		}
+		u := ""
+		for _, r := range append(slices.Clone(ssRegions), "") { // the world logo, else the nearest region's, else any
+			for _, m := range sy.Medias {
+				if m.Type == "wheel" && (m.Region == r || r == "") && u == "" {
+					u = m.URL
+				}
+			}
+		}
+		if u == "" {
+			continue
+		}
+		if _, err = download(ctx, u, filepath.Join(dir, sys, logoName)); err != nil {
+			slog.Warn("system logo", "system", sys, "err", err)
+			continue
+		}
+		got++
+	}
+	return got, err
+}
+
+// find looks a game up by name among ScreenScraper system sys's games.
+func (s *ScreenScraper) find(ctx context.Context, name string, sys int) (Result, error) {
+	q := s.query()
+	q.Set("systemeid", strconv.Itoa(sys))
+	q.Set("romtype", "rom")
+	q.Set("romnom", name)
 	b, err := s.call(ctx, s.Base+"/jeuInfos.php?"+q.Encode())
 	if err != nil {
 		return Result{}, err
@@ -253,7 +332,7 @@ func (s *ScreenScraper) find(ctx context.Context, g library.Game, sys int) (Resu
 				types = append(types, m.Type)
 			}
 		}
-		slog.Debug("screenscraper media", "game", g.Name, "types", types)
+		slog.Debug("screenscraper media", "game", name, "system", sys, "types", types)
 	}
 	r := Result{Cover: ssImage(pick("box-2D")), Spine: ssImage(pick("box-2D-side")), Manual: pick("manuel"),
 		Video: cmp.Or(pick("video-normalized"), pick("video"))}

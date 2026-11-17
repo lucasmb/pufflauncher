@@ -12,9 +12,19 @@ decor = ["decor/plant.png", "", "decor/robot.png", ""]   # plant, bare, robot, b
 decor_width = 120
 
 [box]
+gloss = 0.6              # light on glossy box spines and fronts
 zoom = 1.1         # the selected box stands out
 launch = "zoom"
 
 [pane]
-position = "right"   # its size comes from Retro Shelf (a third of a 16:9 window)
-sections = ["art", "title", "details", "description"]
+position = "right"   # a third of the window, as in Retro Shelf
+sections = ["system", "art", "title", "details", "description"]
+system_logo = true       # the system's logo from ScreenScraper on top, once downloaded
+shadow = 0.8             # full height against the window's edge, casting a shadow on the shelves
+
+[pane.art]
+radius = 6
+background = "#15100d"
+
+[systems]
+logo = true              # systems page: the system's logo from ScreenScraper, once downloaded

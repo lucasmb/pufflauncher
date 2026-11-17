@@ -31,6 +31,7 @@ type Config struct {
 	Theme         string `toml:"theme"` // theme folder name; "default" is built in
 	// SystemThemes picks another theme for a system (by folder name: "psx"); the rest use Theme.
 	SystemThemes   map[string]string `toml:"system_themes"`
+	Zoom           float64           `toml:"zoom"`            // 0..1 size of the games in a library (1 = three to a row); below 0 = the theme's
 	Fullscreen     bool              `toml:"fullscreen"`      // start the app fullscreen
 	PlayFullscreen bool              `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
 	Mute           bool              `toml:"mute"`            // no UI sounds or video sound; also keeps the audio device closed
@@ -39,6 +40,7 @@ type Config struct {
 	Controls  map[string][]string `toml:"controls"`
 	GameDirs  []string            `toml:"game_dirs"`  // scanned for games
 	AssetDirs []string            `toml:"asset_dirs"` // extra folders with cover/spine images
+	MediaDir  string              `toml:"media_dir"`  // where downloaded media goes; empty = the cache folder's art/
 	ThemeDirs []string            `toml:"theme_dirs"` // extra folders containing theme folders
 	Icon      string              `toml:"icon"`       // window icon image; empty = OS default
 	Scrapers  Scrapers            `toml:"scrapers"`
@@ -60,7 +62,7 @@ type Scrapers struct {
 
 // Load reads <dir>/config.toml. A missing file gives defaults; existed reports which.
 func Load(dir string) (c *Config, existed bool, err error) {
-	c = &Config{Theme: "default", PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Extras: []string{"box3d", "mix"}, Order: NormOrder(nil)},
+	c = &Config{Theme: "default", Zoom: -1, PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Extras: []string{"box3d", "mix"}, Order: NormOrder(nil)},
 		Emulators: map[string]string{}, Programs: map[string]string{}, path: filepath.Join(dir, "config.toml")}
 	b, err := os.ReadFile(c.path)
 	if errors.Is(err, fs.ErrNotExist) {

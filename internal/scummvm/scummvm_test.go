@@ -43,3 +43,10 @@ func TestDetectWideDescription(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }
+
+func TestParseTitles(t *testing.T) {
+	m := parseTitles([]byte("Game ID                        Full Title\n------ ------\nsword2:sword2                  Broken Sword II: The Smoking Mirror\n"))
+	if len(m) != 2 || m["sword2:sword2"] != "Broken Sword II: The Smoking Mirror" || m["sword2"] != m["sword2:sword2"] {
+		t.Fatalf("%v", m)
+	}
+}
