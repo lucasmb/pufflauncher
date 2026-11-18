@@ -81,7 +81,9 @@ make help                            # test, race, vet, fmt-check, check, cross,
 
 **Keys:** arrows / D-pad move, Enter / A launches, type to search, Esc clears the search, then goes up out of a
 folder, then back to the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 changes the order (by name,
-year released, rating, genre, recently played; every start is by name), F7 / R1 marks the selected game as a
+year released, rating, genre, recently played; every start is by name). A tag marks where each group starts
+(a letter, a year, a number of stars, a genre, or when you last played), and moving into another group shows
+its name big for a moment. F7 / R1 marks the selected game as a
 favorite (♥; favorites always come first), and F9 gives it your own rating in half stars, 0.5 to 5 (rating sorts by them before the scraped score). F10 / F12 (or L2 on a pad) switch to the previous / next system without leaving the library. F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
 viewer. F1 / R2 (or a click on the pane) shows the selected game's info full screen. The pane on the right
 shows the selected game's cover, spine, info, and which media it has.
@@ -153,7 +155,9 @@ stops asking ScreenScraper for the rest of the run, with a message saying why, w
 The API is documented at [screenscraper.fr/webapi2.php](https://www.screenscraper.fr/webapi2.php).
 
 **Log:** events (scans, launches, scrapes, errors) go to `pufflauncher.log` in the cache dir
-(`~/.cache/pufflauncher/` on Linux). `PUFFLAUNCHER_LOG=debug` also logs every web request. Everything is saved in Settings → Folders → Downloaded media (`media_dir`), by default the cache's `art`
+(`~/.cache/pufflauncher/` on Linux, `~/Library/Caches/pufflauncher/` on macOS, `%LocalAppData%\pufflauncher\` on
+Windows); past 5 MB it is kept as `pufflauncher.log.1` and a new one starts. `PUFFLAUNCHER_LOG=debug` also logs
+every web request, and the frame rate every 2 seconds. Everything is saved in Settings → Folders → Downloaded media (`media_dir`), by default the cache's `art`
 folder (`~/.cache/pufflauncher/art/` on Linux), named by
 the game's title without its version, laid out like your game folders: `scummvm/The Dig/cover.png`, `spine.png`,
 `manual.pdf`, `video.mp4`, `info.json`, and the system's logo as `scummvm/system-logo.png`. Media saved by older
@@ -211,7 +215,8 @@ the path instead (Tab completes it).
   `gamecontrollerdb.txt` in the config dir, or set `SDL_GAMECONTROLLERCONFIG`.
 - **Linux, optional:**
   - `squashfuse` + `fusermount3` mount `.sqsh` images instantly. Without them, images are extracted to the
-    cache on first launch.
+    cache on first launch. DOS images are always extracted, into `<config>/dos/<game id>`, since DOS games
+    save into their own folder.
   - `kdialog` or `zenity` provide the folder dialog. Without them, you type paths.
 - **Packing:** `mksquashfs` (squashfs-tools).
 
@@ -233,6 +238,13 @@ make build             # bakes them in; same for make run / make cross
 | Linux (Arch)          | `sudo pacman -S gcc pkgconf mesa libxcursor libxi libxinerama libxrandr libxxf86vm alsa-lib squashfs-tools squashfuse`                                           |
 | macOS                 | `brew install squashfs` (only for `pack` and its tests)                                                                                                          |
 | Windows               | nothing. Without `mksquashfs`, the `.sqsh` tests are skipped                                                                                                     |
+
+**Developing:** `make dev` runs the app with `-dev localhost:6060`: the debug log goes to the terminal as
+well as the log file, and an overlay in the top left corner shows the frame rate, the worst frame and how many
+were slow (over 25 ms) each second, a graph of the last 120 frame times (slow ones red), CPU use (100% = one
+core), Go memory, and the art held on the GPU. While it runs, `make profile` records 20 seconds of CPU use
+and opens it in the browser; the rest of Go's profiles (heap, goroutines…) are at
+`http://localhost:6060/debug/pprof/`. `DEV_ADDR=…` picks another address.
 
 Linux builds need cgo for the window and GL libraries. The Windows and macOS binaries build without cgo, so
 `make cross` builds all of them from a Linux machine.
@@ -325,6 +337,8 @@ Saves always go to a per-game save dir and are never written inside an image.
 ## Known limits
 
 - The extract cache has no size limit (`shortcut:` comment in `library/launch.go`).
+- A DOS image replaced by a new version is not extracted again, so its saves stay: delete `<config>/dos/<game id>`
+  to play the new one (`shortcut:` comment in `library/launch.go`).
 - ScreenScraper and SteamGridDB are only tested against fake servers, not the live APIs. The extra media type
   names (`box-3D`, `mixrbv2`, `support-2D`…) come from ScreenScraper's docs and other scrapers (ES-DE). Check
   them with a real developer ID and `PUFFLAUNCHER_LOG=debug`.

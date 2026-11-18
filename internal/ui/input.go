@@ -33,7 +33,7 @@ func readNav() nav {
 		home:  inpututil.IsKeyJustPressed(ebiten.KeyHome),
 		end:   inpututil.IsKeyJustPressed(ebiten.KeyEnd),
 		ok:    pressed("ok"),
-		back:  pressed("back"),
+		back:  pressed("back") || BackPressed.Swap(false),
 		del:   inpututil.IsKeyJustPressed(ebiten.KeyDelete) || padPressed(ebiten.StandardGamepadButtonRightLeft),
 		menu:  pressed("menu"),
 	}
@@ -284,6 +284,25 @@ func (a *app) watchPads() {
 // fractions of a notch, so the rest carries over to the next frame.
 func (a *app) wheelSteps() (x, y int) {
 	wx, wy := ebiten.Wheel()
+	if touch.moved && (touch.dragX != 0 || touch.dragY != 0) { // a finger drag scrolls by what it moves over
+		ring := a.opened && !a.menu.open && a.carousel()
+		d := a.px(60)
+		switch {
+		case a.menu.open:
+			d = a.menuGeom().lineH
+		case a.opened && a.paneMax > 0 && a.inPane(cursorPos()): // the pane's text, a line at a time
+			d = a.px(a.th.Pane.TextSz * 1.5)
+		case ring && a.carSlot > 0:
+			d = a.carSlot
+		case a.opened && !ring:
+			d = a.rowH()
+		}
+		if ring && a.th.Ring.Orientation != "vertical" {
+			wx -= float64(touch.dragX) / d
+		} else {
+			wy += float64(touch.dragY) / d
+		}
+	}
 	a.wheelX, a.wheelY = a.wheelX+wx, a.wheelY-wy
 	x, y = int(a.wheelX), int(a.wheelY) // toward zero
 	a.wheelX -= float64(x)
@@ -294,7 +313,7 @@ func (a *app) wheelSteps() (x, y int) {
 // cursorMoved reports whether the mouse moved since the last call, so hovering only
 // takes over the selection when the mouse is actually being used.
 func (a *app) cursorMoved() bool {
-	x, y := ebiten.CursorPosition()
+	x, y := cursorPos()
 	moved := x != a.cursor[0] || y != a.cursor[1]
 	a.cursor = [2]int{x, y}
 	return moved

@@ -70,7 +70,7 @@ func TestScanLayout(t *testing.T) {
 	if g := got["Super Mario World"]; g.Sys() != SNES || g.Source != FromROM {
 		t.Errorf("mario: %+v", g)
 	}
-	if g := got["Sam and Max"]; g.GameID != "samnmax" || g.Path != filepath.Join(root, "scummvm") {
+	if g := got["Sam and Max"]; g.GameID != "samnmax" || g.Path != filepath.Join(root, "scummvm", "Sam and Max.scummvm") {
 		t.Errorf("sam: %+v", g)
 	}
 	if g := got["Broken Sword 2"]; g.Source != FromArchive || g.GameID != "sword2:sword2" || g.Path != filepath.Join(root, "scummvm/Broken Sword 2/BS2.sqsh") {
@@ -256,7 +256,7 @@ func TestScanESDE(t *testing.T) {
 		"psx::psx/Crash (USA).cue": "", "psx::psx/FF7.m3u": "", "psx::psx/Legend.m3u/Legend.m3u": "",
 		"psx:Hacks:psx/Hacks/Crash Hack.chd": "",
 		"dos::dos/Doom":                      "", "dos:DOSPACK:dos/DOSPACK/ALADDIN": "", "dos:DOSPACK:dos/DOSPACK/ALIEN": "", "dos::dos/Keen.zip": "",
-		"scummvm::scummvm/sky.scummvm": "sky", "scummvm::scummvm": "sky",
+		"scummvm::scummvm/sky.scummvm": "sky", "scummvm::scummvm/Bass.svm": "sky",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %v\nwant %v", got, want)
@@ -282,5 +282,64 @@ func TestScanFollowsMovedGame(t *testing.T) {
 	}
 	if len(l.Games) != 1 || l.Games[0].ID != id || !l.Games[0].Favorite || l.Games[0].Missing || l.Games[0].Group != "Shooters" {
 		t.Fatalf("moved game lost its ID or data: %+v", l.Games)
+	}
+}
+
+// .scummvm files right in scummvm/ share that folder: each must still keep its own ID on a
+// rescan, and a library from before they had their own paths is carried over by game id.
+func TestScanRootScummVMFilesKeepIDs(t *testing.T) {
+	root := t.TempDir()
+	sv := filepath.Join(root, "scummvm")
+	os.MkdirAll(sv, 0o755)
+	os.WriteFile(filepath.Join(sv, "Sam and Max.scummvm"), []byte("samnmax"), 0o644)
+	os.WriteFile(filepath.Join(sv, "Sky.scummvm"), []byte("sky"), 0o644)
+	ids := func(l *Library) map[string]string {
+		m := map[string]string{}
+		for _, g := range l.Games {
+			if !g.Missing {
+				m[g.Name] = g.ID
+			}
+		}
+		return m
+	}
+	l := &Library{}
+	l.Scan("", []string{root})
+	first := ids(l)
+	l.Scan("", []string{root})
+	if got := ids(l); !reflect.DeepEqual(got, first) || got["Sky"] == got["Sam and Max"] {
+		t.Fatalf("rescan: %v, first %v", got, first)
+	}
+
+	// The old layout, as broken scans left it: both games with the folder as path and one ID.
+	l.Games = []Game{
+		{ID: "sky", Name: "Sam and Max", Source: FromDir, Path: sv, GameID: "samnmax", System: ScummVM, Favorite: true, Seen: 1},
+		{ID: "sky", Name: "Sky", Source: FromDir, Path: sv, GameID: "sky", System: ScummVM, Seen: 1},
+	}
+	l.Scan("", []string{root})
+	got := map[string]Game{}
+	for _, g := range l.Games {
+		got[g.Name] = g
+	}
+	if len(l.Games) != 2 || got["Sky"].ID != "sky" || got["Sam and Max"].ID != "sam-and-max" || !got["Sam and Max"].Favorite {
+		t.Fatalf("legacy: %+v", l.Games)
+	}
+}
+
+// Every ES-DE system folder is known once, so an ES-DE ROMs folder is picked up as is.
+func TestESDESystems(t *testing.T) {
+	seen := map[string]bool{}
+	for _, s := range Systems {
+		if seen[s.Name] {
+			t.Fatalf("%s listed twice", s.Name)
+		}
+		seen[s.Name] = true
+	}
+	root := t.TempDir()
+	for _, d := range []string{"ngpc", "pcenginecd", "atarilynx", "ps2", "lynx"} { // lynx: not an ES-DE name
+		os.Mkdir(filepath.Join(root, d), 0o755)
+	}
+	got := Present([]string{root})
+	if slices.Sort(got); strings.Join(got, " ") != "atarilynx ngpc pcenginecd ps2" {
+		t.Fatalf("present: %s", got)
 	}
 }

@@ -56,6 +56,9 @@ func (a *app) mediumFor(g library.Game) string {
 	if m := a.th.Box.Media; m != "auto" {
 		return m
 	}
+	if m := library.Medium(g.Sys()); m != "" {
+		return m
+	}
 	in := a.infoFor(g).info
 	return mediumOf(g.Name, in.Support, in.Year)
 }

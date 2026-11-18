@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"image"
@@ -35,13 +36,20 @@ func (a *app) infoFor(g library.Game) *gameInfo {
 	if gi := a.infos[g.ID]; gi != nil {
 		return gi
 	}
-	gi := loadInfo(a.mediaDir(), g)
+	gi := loadInfo(a.mediaDir(), a.artDirs(), g)
 	a.infos[g.ID] = gi
 	return gi
 }
 
-func loadInfo(dir string, g library.Game) *gameInfo {
-	return &gameInfo{info: scrape.LoadInfo(dir, g), manual: scrape.Media(dir, g, "manual"), video: scrape.Media(dir, g, "video")}
+// loadInfo reads g's info from the download folder dir, and finds its manual and video there
+// or in an art folder (an ES-DE media folder has them too).
+func loadInfo(dir string, artDirs []string, g library.Game) *gameInfo {
+	gi := &gameInfo{info: scrape.LoadInfo(dir, g)}
+	for _, d := range artDirs {
+		gi.manual = cmp.Or(gi.manual, scrape.Media(d, g, "manual"))
+		gi.video = cmp.Or(gi.video, scrape.Media(d, g, "video"))
+	}
+	return gi
 }
 
 // loadInfos reads, in the background, the info of the open system's games that isn't loaded
@@ -59,11 +67,11 @@ func (a *app) loadInfos() {
 	}
 	a.infoLoading = true
 	a.status = fmt.Sprintf("Reading info of %d games to sort them…", len(todo))
-	dir := a.mediaDir()
+	dir, dirs := a.mediaDir(), a.artDirs()
 	go func() {
 		got := map[string]*gameInfo{}
 		for _, g := range todo {
-			got[g.ID] = loadInfo(dir, g)
+			got[g.ID] = loadInfo(dir, dirs, g)
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -87,7 +95,7 @@ func (a *app) statusTop() float64 { return float64(a.h) - a.px(a.th.SmallSize*2.
 func (a *app) paneRect() (x, y, w, h float64, ok bool) {
 	if a.detail {
 		pad := a.px(a.th.Pad)
-		return pad, a.gridTop(), float64(a.w) - 2*pad, a.statusTop() - a.gridTop(), true
+		return pad, a.gridTop(), float64(a.w) - 2*pad, min(a.statusTop(), a.barTop()) - a.gridTop(), true
 	}
 	return a.sidePane()
 }
@@ -111,13 +119,13 @@ func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 			if p.Position == theme.PaneRight {
 				x = float64(a.w) - size
 			}
-			return x, 0, size, float64(a.h), true
+			return x, 0, size, min(float64(a.h), a.barTop()), true // the touch bar is bottom right
 		}
 		x = pad
 		if p.Position == theme.PaneRight {
 			x = float64(a.w) - pad - size
 		}
-		return x, a.gridTop(), size, a.statusTop() - a.gridTop(), true
+		return x, a.gridTop(), size, min(a.statusTop(), a.barTop()) - a.gridTop(), true
 	case theme.PaneBottom:
 		if a.statusTop()-a.gridTop() < size*2 { // 2, not 2.5: the default third of the height still fits
 			return 0, 0, 0, 0, false
@@ -170,6 +178,7 @@ func (a *app) edgeShadow(dst *ebiten.Image, x, y, w, h, k float64) {
 
 // drawPane shows the selected game's info, laid out by the theme's pane sections.
 func (a *app) drawPane(dst *ebiten.Image) {
+	a.paneMax = 0 // until a description that doesn't fit is drawn
 	px0, py0, pw, ph, ok := a.paneRect()
 	if !ok || len(a.shown) == 0 {
 		return
@@ -477,13 +486,26 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				continue
 			}
 			heading("ABOUT")
-			for _, l := range wrap(in.Description, f, w, int((bottom-y)/textH)) {
+			lines, fit := wrap(in.Description, f, w, math.MaxInt), int((bottom-y)/textH)
+			if fit <= 0 {
+				continue
+			}
+			a.paneMax = max(len(lines)-fit, 0)
+			a.paneScroll = min(a.paneScroll, a.paneMax)
+			lines = lines[a.paneScroll:][:min(fit, len(lines)-a.paneScroll)]
+			if a.paneScroll < a.paneMax { // more below: scroll for it
+				lines[len(lines)-1] += " …"
+			}
+			for _, l := range lines {
 				a.drawText(dst, l, f, x, y, dim(th.Text, 0xd0))
 				y += textH
 			}
 		}
 	}
 }
+
+// scrollPane scrolls the pane's description by d lines, within what was last drawn.
+func (a *app) scrollPane(d int) { a.paneScroll = min(max(a.paneScroll+d, 0), a.paneMax) }
 
 // openMedia opens the selected game's manual or video ("manual"/"video") in the
 // system viewer. Caller holds a.mu.
@@ -501,15 +523,24 @@ func (a *app) openMedia(kind string) {
 	if ebiten.IsFullscreen() {
 		ebiten.SetFullscreen(false) // or the viewer opens hidden behind the window
 	}
-	args := openArgs(runtime.GOOS, p)
 	a.status = "Opening " + kind + "…"
 	go func() {
 		slog.Info("open media", "kind", kind, "path", p)
-		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
-			slog.Warn("open media", "path", p, "err", err, "output", string(out))
-			a.setStatus("Could not open " + kind + ": " + strings.TrimSpace(err.Error()+" "+string(out)))
+		if err := OpenMedia(kind, p); err != nil {
+			slog.Warn("open media", "path", p, "err", err)
+			a.setStatus("Could not open " + kind + ": " + err.Error())
 		}
 	}()
+}
+
+// OpenMedia opens a manual or video ("manual"/"video") in the system viewer. A host without
+// a desktop opener (Android) replaces it.
+var OpenMedia = func(kind, path string) error {
+	args := openArgs(runtime.GOOS, path)
+	if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		return errors.New(strings.TrimSpace(err.Error() + " " + string(out)))
+	}
+	return nil
 }
 
 // openArgs is the command that opens path in its default app.

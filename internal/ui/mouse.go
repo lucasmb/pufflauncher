@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/inpututil"
 )
 
 // press is a left-button press on the main view; in the carousel, dragging it spins the ring.
@@ -21,12 +20,13 @@ type press struct {
 // carousel, and the right button opens settings. Caller holds a.mu.
 func (a *app) updateMouse() {
 	n := len(a.shown)
-	if x, y := a.wheelSteps(); y != 0 && ebiten.IsKeyPressed(ebiten.KeyControl) { // Ctrl+wheel zooms
-		a.cfg.Zoom = min(max(a.zoom()-float64(y)*0.1, 0), 1)
-		a.status = fmt.Sprintf("Zoom %.0f%%", a.cfg.Zoom*100)
-		if err := a.cfg.Save(); err != nil {
-			a.status = "Could not save settings: " + err.Error()
-		}
+	if touch.pinch != 0 || touch.pinchEnd { // spreading two fingers zooms in, saved when they lift
+		a.zoomBy(touch.pinch/a.px(300), touch.pinchEnd)
+	}
+	if x, y := a.wheelSteps(); y != 0 && a.paneMax > 0 && a.inPane(cursorPos()) { // over the pane, or a drag from it: its text
+		a.scrollPane(y)
+	} else if y != 0 && ebiten.IsKeyPressed(ebiten.KeyControl) { // Ctrl+wheel zooms
+		a.zoomBy(-float64(y)*0.1, true)
 	} else if n > 0 && (x != 0 || y != 0) {
 		if a.carousel() {
 			a.spin(x + y)
@@ -43,14 +43,14 @@ func (a *app) updateMouse() {
 	if a.cursorMoved() {
 		a.hoverAt = time.Now()
 	}
-	cx, cy := ebiten.CursorPosition()
+	cx, cy := cursorPos()
 	switch {
-	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft):
+	case leftJustPressed():
 		a.press = &press{x: cx, y: cy, t0: a.carTarget}
 		if !a.carousel() {
 			a.click(cx, cy)
 		}
-	case a.press != nil && inpututil.IsMouseButtonJustReleased(ebiten.MouseButtonLeft):
+	case a.press != nil && leftJustReleased():
 		if a.carousel() {
 			if a.press.moved {
 				a.carTarget = math.Round(a.carTarget) // settle on the nearest box
@@ -71,7 +71,7 @@ func (a *app) updateMouse() {
 			a.sel = mod(int(math.Round(a.carTarget)), n)
 		}
 	}
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+	if rightJustPressed() {
 		a.openMenu()
 	}
 }
@@ -103,3 +103,15 @@ func sign(v int) int {
 }
 
 func abs(v int) int { return v * sign(v) }
+
+// zoomBy changes the library zoom by d (of 0..1), saving the settings if save is set.
+func (a *app) zoomBy(d float64, save bool) {
+	a.cfg.Zoom = min(max(a.zoom()+d, 0), 1)
+	a.status = fmt.Sprintf("Zoom %.0f%%", a.cfg.Zoom*100)
+	if !save {
+		return
+	}
+	if err := a.cfg.Save(); err != nil {
+		a.status = "Could not save settings: " + err.Error()
+	}
+}

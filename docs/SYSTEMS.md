@@ -45,6 +45,23 @@ points at are listed only once, through that file.
 | NEC PC Engine | `pcengine/` | `.7z` `.ccd` `.chd` `.cue` `.img` `.iso` `.m3u` `.pce` `.sgx` `.toc` `.zip` | mednafen_pce, mednafen_pce_fast, mednafen_supergrafx, geargrafx |
 | Atari 2600 | `atari2600/` | `.7z` `.a26` `.bin` `.zip` | stella, stella2014, stella2023 |
 
+## Media and boxes
+
+What a system's games came on picks the medium the info pane shows and the one the "open" launch slides
+into the drive, and the shape of its boxes sets their size on shelves.
+
+| Medium | Systems |
+| ------ | ------- |
+| Cartridge | NES, SNES, N64, Game Boy, Game Boy Color, Game Boy Advance, DS, Master System, Game Gear, Mega Drive, Genesis, 32X, Atari 2600 |
+| CD (also DVD, GD-ROM, UMD) | PlayStation, PSP, Sega CD, Saturn, Dreamcast, GameCube, Wii |
+| Each game's own | DOS, ScummVM, PC Engine: read from the game's name, then its scraped info (see [THEMES.md](THEMES.md)) |
+
+| Box | Systems |
+| --- | ------- |
+| Landscape: the theme's box on its side | SNES, N64 |
+| Square, as big as the theme's box | PlayStation, Sega CD, Saturn, Dreamcast |
+| Portrait: the theme's box | the rest |
+
 ## DOS and ScummVM
 
 These games are folders, not single files. Each system lists all its games in one library, whichever

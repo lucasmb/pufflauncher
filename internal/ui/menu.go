@@ -293,22 +293,33 @@ func (a *app) menuPages() []page {
 // (auto, its standalone program, or an installed RetroArch core) and that program's path.
 func (a *app) emulatorRows() []row {
 	c := a.cfg
-	rows := []row{
-		{label: "RetroArch", header: true},
-		{label: "RetroArch path", value: cmp.Or(c.RetroArch, "auto"), edit: &c.RetroArch, commit: fileCheck(&c.RetroArch)},
+	host := library.CoreRunner != "" // the host starts RetroArch: no paths or standalone programs to set
+	var rows []row
+	if !host {
+		rows = append(rows, row{label: "RetroArch", header: true},
+			row{label: "RetroArch path", value: cmp.Or(c.RetroArch, "auto"), edit: &c.RetroArch, commit: fileCheck(&c.RetroArch)})
 	}
 	for _, sys := range a.present {
 		cores := a.coresOf(sys)
 		opts := []string{"", library.Standalone}
+		if host {
+			opts = opts[:1]
+		}
 		for _, p := range cores {
 			opts = append(opts, coreName(p))
+		}
+		if host && library.HostApps != nil {
+			opts = append(opts, library.HostApps(sys)...)
 		}
 		cur := c.Emulators[sys]
 		rows = append(rows,
 			row{label: label(sys), header: true},
 			row{label: "Run all games with", value: "‹ " + emulatorName(cur, sys, cores) + " ›",
-				hint: "←→: auto, the standalone program below, or an installed RetroArch core · applies to every " + label(sys) + " game",
+				hint: emulatorHint(host) + " · applies to every " + label(sys) + " game",
 				step: func(d int) { c.Emulators[sys] = cycle(opts, cur, d) }})
+		if host {
+			continue
+		}
 		if sys == library.ScummVM {
 			auto := "auto"
 			if p, err := scummvm.Find(""); err == nil {
@@ -341,6 +352,9 @@ func (a *app) coresOf(sys string) []string {
 	cs, ok := a.menu.cores[sys]
 	if !ok {
 		cs = scummvm.InstalledCores(library.SystemOf(sys).Cores)
+		if library.CoreRunner != "" { // the host can't see RetroArch's cores: offer them all
+			cs = library.SystemOf(sys).Cores
+		}
 		a.menu.cores[sys] = cs
 	}
 	return cs
@@ -351,9 +365,11 @@ func emulatorName(v, sys string, cores []string) string {
 	switch {
 	case v == library.Standalone:
 		return "standalone program"
+	case library.HostApps != nil && slices.Contains(library.HostApps(sys), v):
+		return v + " (app)"
 	case v != "":
 		return coreName(v) + " (RetroArch)"
-	case sys == library.ScummVM || sys == library.DOS:
+	case library.CoreRunner == "" && (sys == library.ScummVM || sys == library.DOS):
 		return "auto: standalone program"
 	case len(cores) > 0:
 		return "auto: " + coreName(cores[0]) + " (RetroArch)"
@@ -481,10 +497,9 @@ func (a *app) updateMenu() {
 	case in.ok && r.isDir:
 		a.browse(r)
 	case inpututil.IsKeyJustPressed(ebiten.KeyE) && r.isDir: // type the path instead of browsing
-		m.editing, m.editRow, m.err, m.buf = true, r, "", ""
+		a.startEdit(r, "")
 	case in.ok && r.edit != nil:
-		m.editing, m.editRow, m.err = true, r, ""
-		m.buf = *r.edit
+		a.startEdit(r, *r.edit)
 	case in.ok && r.ok != nil:
 		r.ok()
 	case in.ok && r.step != nil:
@@ -522,7 +537,7 @@ func (a *app) controlRows() []row {
 // pressing its current key keeps it.
 func (a *app) updateCapture() {
 	m := &a.menu
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) || inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+	if leftJustPressed() || rightJustPressed() {
 		m.capture = ""
 		return
 	}
@@ -558,7 +573,7 @@ func (a *app) updateEdit() {
 	m := &a.menu
 	m.buf += string(ebiten.AppendInputChars(nil))
 	switch {
-	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) || inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight):
+	case leftJustPressed() || rightJustPressed():
 		m.editing = false // clicking away cancels the edit
 	case held(ebiten.KeyBackspace) && m.buf != "":
 		r := []rune(m.buf)
@@ -568,17 +583,47 @@ func (a *app) updateEdit() {
 	case inpututil.IsKeyJustPressed(ebiten.KeyEscape):
 		m.editing = false
 	case inpututil.IsKeyJustPressed(ebiten.KeyEnter) || inpututil.IsKeyJustPressed(ebiten.KeyNumpadEnter):
-		val := strings.TrimSpace(m.buf)
-		if m.editRow.commit != nil {
-			if err := m.editRow.commit(val); err != nil {
-				m.err = err.Error()
-				return
-			}
-		} else {
-			*m.editRow.edit = val
+		if err := m.editRow.save(strings.TrimSpace(m.buf)); err != nil {
+			m.err = err.Error()
+			return
 		}
 		m.editing = false
 	}
+}
+
+// save stores an edited value.
+func (r row) save(val string) error {
+	if r.commit != nil {
+		return r.commit(val)
+	}
+	*r.edit = val
+	return nil
+}
+
+// TextInput, set by a host without a keyboard to type on (Android), asks for text in its own
+// text box; ok is false on Cancel.
+var TextInput func(title, value string, secret bool) (text string, ok bool, err error)
+
+// startEdit edits a row's value in place, or in the host's text box. Caller holds a.mu.
+func (a *app) startEdit(r row, buf string) {
+	m := &a.menu
+	if TextInput == nil {
+		m.editing, m.editRow, m.err, m.buf = true, r, "", buf
+		return
+	}
+	m.picking, m.err = true, "" // the dialog owns input until it closes
+	go func() {
+		val, ok, err := TextInput(r.label, buf, r.secret)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		m.picking = false
+		if err == nil && ok {
+			err = r.save(strings.TrimSpace(val))
+		}
+		if err != nil {
+			m.err = err.Error()
+		}
+	}()
 }
 
 // completeDir extends a typed path to the longest common prefix of matching folders.
@@ -641,7 +686,7 @@ func (a *app) menuMouse(rows []row, moveSel func(int)) {
 		moveSel(-1)
 	}
 	g := a.menuGeom()
-	cx, cy := ebiten.CursorPosition()
+	cx, cy := cursorPos()
 	x, y := float64(cx), float64(cy)
 	i := -1
 	if x >= g.px && x < g.px+g.pw && y >= g.listTop && y < g.listBottom {
@@ -652,11 +697,11 @@ func (a *app) menuMouse(rows []row, moveSel func(int)) {
 	if a.cursorMoved() && i >= 0 {
 		m.sel = i
 	}
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+	if rightJustPressed() {
 		a.menuBack()
 		return
 	}
-	if !inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
+	if !leftJustPressed() {
 		return
 	}
 	if x < g.px || x >= g.px+g.pw || y < g.top || y >= g.bottom {
@@ -681,7 +726,7 @@ func (a *app) menuMouse(rows []row, moveSel func(int)) {
 	case r.isDir:
 		a.browse(r)
 	case r.edit != nil:
-		m.editing, m.editRow, m.err, m.buf = true, r, "", *r.edit
+		a.startEdit(r, *r.edit)
 	case r.ok != nil:
 		r.ok()
 	case r.step != nil:
@@ -764,7 +809,7 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 		hint = "↑↓ move   Enter: open section   Esc/Tab: save & close"
 	}
 	if m.picking {
-		hint = "Choose a folder in the dialog window…"
+		hint = "Waiting for the dialog window…"
 	} else if rows[m.sel].hint != "" && !m.editing {
 		hint = rows[m.sel].hint
 	} else if rows[m.sel].isDir && !m.editing {
@@ -779,5 +824,13 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 	if m.err != "" {
 		a.drawText(screen, m.err, a.small, px+a.px(20), bottom-a.px(60), th.Accent)
 	}
+	hint = wrap(hint, a.small, pw-a.px(40)-a.barWidth(), 1)[0] // the touch bar sits over the panel's corner
 	a.drawText(screen, hint, a.small, px+a.px(20), bottom-a.px(32), th.Dim)
+}
+
+func emulatorHint(host bool) string {
+	if host {
+		return "←→: auto, a RetroArch core, or an installed emulator app"
+	}
+	return "←→: auto, the standalone program below, or an installed RetroArch core"
 }

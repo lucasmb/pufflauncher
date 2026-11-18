@@ -52,13 +52,18 @@ type app struct {
 	opened  bool     // a library is open; false shows the pick page (systems, or system's groups)
 	sysSel  int      // selected row on the pick page
 	detail  bool     // the info pane fills the window (item view)
-	aspect  string   // window shape the theme was loaded for, see theme.Nearest
-	sort    string   // sorts entry; not saved, so every start is by name
+	// paneScroll is how many lines of the pane's description are scrolled away, up to paneMax
+	// (set as it is drawn).
+	paneScroll, paneMax int
+
+	aspect  string // window shape the theme was loaded for, see theme.Nearest
+	sort    string // sorts entry; not saved, so every start is by name
 	query   string
 	shown   []int          // indexes into lib.Games after filtering, then into folders past its end (gameAt)
 	folders []library.Game // the open console library's subfolders, see refilter
 	sel     int            // index into shown
-	scroll  float64
+	scroll  float64        // where the view is headed, in pixels from the top; see scrollY
+	scrollY float64        // where it is drawn: eases after scroll, so moving a row slides the shelves
 	cols    int
 	boxK    float64        // shelf box scale from fitShelf
 	thName  string         // theme loaded, see themeName
@@ -75,7 +80,12 @@ type app struct {
 	press          *press        // left button held down on the main view
 	now            atomic.Uint64 // Update calls so far: the clock for art use
 	artBytes       int           // GPU memory held by art (see artBudget)
+	hud            hud           // DevHUD's figures
+	keys           []string      // the sort group of each shown entry (see sortKey)
+	keyShown       string        // the selection's group, as last drawn
+	keyAt          time.Time     // when the selection moved into another group: its name pops up
 	scale          float64
+	touchK         float64 // how much MinHeight shrank the layout: touch targets grow back by it
 	w, h           int
 	runes          []rune
 	lastClk        time.Time
@@ -94,7 +104,8 @@ type app struct {
 	infoLoading     bool                 // loadInfos is reading the open system's info
 	artCh           chan artResult
 	artGen          int
-	open            map[int]float64 // shown index -> how far its box is turned/lifted (0..1)
+	open            map[int]float64    // shown index -> how far its box is turned/lifted (0..1)
+	openAsp         map[int][2]float64 // shown index of an open box -> its cover's width/height {drawn, target}, see coverAspect
 	rects           []hitRect
 	canvas          *ebiten.Image // offscreen target when post effects are on
 	fx              *ebiten.Shader
@@ -102,7 +113,9 @@ type app struct {
 	paneImg         *ebiten.Image // the theme's [pane] image
 	wood            *ebiten.Image // generated plank texture, and what it was drawn for (see woodImg)
 	woodFor         woodKey
-	lampImg         *ebiten.Image            // see lamp
+	lampImg         *ebiten.Image // see lamp
+	wall            *ebiten.Image // the shelf wall with its lamp light, drawn once per size (see drawBackground)
+	wallFor         [4]float64
 	decorImgs       []*ebiten.Image          // the theme's shelf decorations, nil where a shelf is bare
 	sysImgs         map[string]*ebiten.Image // systems page pictures by system; nil = theme has none
 	sounds          map[string]*audio.Player // UI blips, see sound.go
@@ -128,13 +141,22 @@ type app struct {
 
 // Run opens the window and blocks until it is closed.
 func Run(lib *library.Library, cfg *config.Config, binOverride string) error {
-	src, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
+	g, err := New(lib, cfg, binOverride)
 	if err != nil {
 		return err
 	}
+	return ebiten.RunGame(g)
+}
+
+// New builds the game without running it (mobile hands it to ebiten's mobile.SetGame).
+func New(lib *library.Library, cfg *config.Config, binOverride string) (ebiten.Game, error) {
+	src, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
+	if err != nil {
+		return nil, err
+	}
 	fx, err := ebiten.NewShader(postFXSrc)
 	if err != nil {
-		return fmt.Errorf("effects shader: %w", err)
+		return nil, fmt.Errorf("effects shader: %w", err)
 	}
 	a := &app{cfg: cfg, binOverride: binOverride, lib: lib, scale: 1, cols: 1, boxK: 1, lastIdx: -1,
 		fontSrc: src, fx: fx, artCh: make(chan artResult, 64), arts: map[string]*boxArt{}}
@@ -149,6 +171,9 @@ func Run(lib *library.Library, cfg *config.Config, binOverride string) error {
 	a.refilter()
 	if len(lib.Games) == 0 {
 		a.status = "No games yet: press Tab to open settings and add your game folders"
+		if TouchBar {
+			a.status = "No games yet: tap Rescan, or Settings to add your game folders"
+		}
 	}
 	ebiten.SetFullscreen(cfg.Fullscreen)
 	ebiten.SetWindowTitle("pufflauncher")
@@ -159,11 +184,25 @@ func Run(lib *library.Library, cfg *config.Config, binOverride string) error {
 	ebiten.SetWindowSize(1280, 800)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetRunnableOnUnfocused(false) // no CPU/GPU use while ScummVM has focus
-	return ebiten.RunGame(a)
+	return a, nil
 }
 
+// RenderScale draws at this fraction of the screen's pixels, which ebiten then stretches to
+// fit: for GPUs too slow to fill every pixel of a dense screen each frame. Set it before New.
+var RenderScale = 1.0
+
+// MinHeight, when set, lays out as if the window were at least this tall, shrinking text,
+// panes and boxes on short screens (a landscape phone is about 400 tall). Set it before New.
+var MinHeight float64
+
 func (a *app) Layout(ow, oh int) (int, int) {
-	a.scale = ebiten.Monitor().DeviceScaleFactor()
+	dsf := ebiten.Monitor().DeviceScaleFactor()
+	a.scale, a.touchK = dsf, 1
+	if MinHeight > 0 && float64(oh) < MinHeight {
+		a.scale = dsf * float64(oh) / MinHeight
+		a.touchK = MinHeight / float64(oh)
+	}
+	a.scale *= RenderScale
 	a.w, a.h = int(float64(ow)*a.scale), int(float64(oh)*a.scale)
 	return a.w, a.h
 }
@@ -206,12 +245,13 @@ func (a *app) refilter() {
 	if needsInfo(a.sort) {
 		a.loadInfos()
 	}
-	a.shown = filter(a.lib.Games, a.query, a.system, a.group, a.sort, func(g library.Game) scrape.Info {
+	info := func(g library.Game) scrape.Info {
 		if gi := a.infos[g.ID]; gi != nil {
 			return gi.info
 		}
 		return scrape.Info{} // still loading: sorted last for now
-	})
+	}
+	a.shown = filter(a.lib.Games, a.query, a.system, a.group, a.sort, info)
 	a.folders = nil
 	if a.group == "" && !flat(a.system) { // a console's subfolders come first, as entries
 		a.folders = folders(a.lib.Games, a.system)
@@ -223,6 +263,13 @@ func (a *app) refilter() {
 		}
 		a.shown = append(fs, a.shown...)
 	}
+	now := time.Now()
+	a.keys = a.keys[:0]
+	for _, gi := range a.shown {
+		g := a.gameAt(gi)
+		a.keys = append(a.keys, sortKey(g, info(g), a.sort, now))
+	}
+	a.keyShown = "" // a new list: no pop-up until the selection moves
 	a.sel = min(a.sel, max(len(a.shown)-1, 0))
 	clear(a.open) // indexes changed
 	clear(a.folderN)
@@ -288,8 +335,9 @@ func (a *app) applyTheme() {
 	a.sysImgs = nil
 	a.bgImg, a.plankImg, a.paneImg = a.themeImage(th.Back.Image), a.themeImage(th.Shelf.Plank), a.themeImage(th.Pane.Image)
 	a.resetArt()
-	a.scroll = 0
-	a.flipID = "" // a new theme may not flip: start front side up
+	a.scroll, a.scrollY = 0, 0
+	a.wallFor = [4]float64{} // repaint the wall in the new theme's colours
+	a.flipID = ""            // a new theme may not flip: start front side up
 	a.snapCarousel()
 }
 
@@ -315,6 +363,7 @@ func (a *app) Update() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	defer a.moveSound()
+	pollTouch(int(a.px(12 * max(a.touchK, 1))))
 	a.watchPads()
 	if r := theme.Nearest(a.w, a.h); r != a.aspect && a.w > 0 {
 		a.aspect = r
@@ -330,6 +379,9 @@ func (a *app) Update() error {
 	}
 	if a.busy.Load() {
 		return nil // a game is starting or running; ignore input
+	}
+	if a.updateBar() {
+		return nil
 	}
 	if a.now.Load()%60 == 0 { // about once a second
 		a.syncLib()
@@ -352,9 +404,13 @@ func (a *app) Update() error {
 	}
 	_, _, _, _, hasPane := a.paneRect()
 	if pressed("info") ||
-		(hasPane && inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) && a.inPane(ebiten.CursorPosition())) {
-		a.detail = !a.detail && len(a.shown) > 0
+		(hasPane && leftJustPressed() && a.inPane(cursorPos())) {
+		a.detail, a.paneScroll = !a.detail && len(a.shown) > 0, 0
 		return nil
+	}
+	if a.detail && (in.up || in.down) { // the item view scrolls its text; left/right change game
+		a.scrollPane(b2i(in.down) - b2i(in.up))
+		in.up, in.down = false, false
 	}
 	if in.back && a.detail {
 		a.detail = false
@@ -411,7 +467,7 @@ func (a *app) Update() error {
 		changed = true
 	}
 	if changed {
-		a.sel, a.scroll = 0, 0
+		a.sel, a.scroll, a.scrollY = 0, 0, 0 // another list: no slide from the old one
 		a.refilter()
 	}
 
@@ -439,9 +495,13 @@ func (a *app) Update() error {
 	}
 	if a.sel != old {
 		a.ensureVisible()
+		a.paneScroll = 0
 	}
 
-	if !a.detail { // the item view covers the boxes, so clicks would hit hidden ones
+	if a.detail { // the item view covers the boxes, so clicks would hit hidden ones
+		_, y := a.wheelSteps()
+		a.scrollPane(y)
+	} else {
 		a.updateMouse()
 	}
 	if in.ok {
@@ -461,7 +521,7 @@ func (a *app) Update() error {
 		a.flipOn = !a.flipOn
 	}
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonMiddle) && a.th.Box.Flip && n > 0 && !isFolder(a.gameAt(a.shown[a.sel])) {
-		if r := a.hit(ebiten.CursorPosition()); r != nil && r.i == a.sel {
+		if r := a.hit(cursorPos()); r != nil && r.i == a.sel {
 			a.flipOn = !a.flipOn
 		}
 	}
@@ -484,7 +544,7 @@ func (a *app) launch() {
 		return
 	}
 	bin, err := a.bin()
-	if err != nil && g.Sys() == library.ScummVM && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
+	if err != nil && g.Sys() == library.ScummVM && o.Core == "" && o.Program == "" { // RetroArch needs scummvm only to detect games in archives
 		a.status = err.Error() + " (set it in settings: Tab)"
 		return
 	}
@@ -525,7 +585,7 @@ func (a *app) launch() {
 			a.setStatus("Playing " + g.Name)
 			slog.Info("launch", "game", g.Name, "cmd", cmd.Args)
 			start := time.Now()
-			err = cmd.Run()
+			err = RunCommand(cmd)
 			cleanup()
 			slog.Info("game exited", "game", g.Name, "played", time.Since(start).Round(time.Second), "err", err)
 		} else {
@@ -656,11 +716,21 @@ func (a *app) rescan(sys string) {
 		defer a.busy.Store(false)
 		skipped, err := tmp.ScanSystem(bin, roots, sys)
 		tmp.OnScan = nil
-		if err == nil {
-			err = tmp.Save()
-		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		if err == nil {
+			// Favorites and ratings set while the scan ran are in a.lib, not in its copy.
+			byID := map[string]*library.Game{}
+			for i := range a.lib.Games {
+				byID[a.lib.Games[i].ID] = &a.lib.Games[i]
+			}
+			for i, g := range tmp.Games {
+				if p := byID[g.ID]; p != nil {
+					tmp.Games[i].Favorite, tmp.Games[i].Stars = p.Favorite, p.Stars
+				}
+			}
+			err = tmp.Save()
+		}
 		if err != nil {
 			slog.Error("scan failed", "err", err)
 			a.status = "Scan failed: " + err.Error()

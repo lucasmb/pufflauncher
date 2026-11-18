@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/lucasmb/pufflauncher/internal/art"
@@ -114,7 +113,7 @@ func (a *app) sysItem(i, n int) (x, y, w, h float64) {
 
 // openGroup shows the library of a.system's group. Caller holds a.mu.
 func (a *app) openGroup(group string) {
-	a.group, a.opened, a.sel, a.scroll, a.query, a.detail = group, true, 0, 0, "", false
+	a.group, a.opened, a.sel, a.scroll, a.scrollY, a.query, a.detail = group, true, 0, 0, 0, "", false
 	a.refilter()
 }
 
@@ -128,6 +127,7 @@ func (a *app) leaveLibrary() {
 		a.sel = max(slices.IndexFunc(a.shown, func(gi int) bool { return a.gameAt(gi).ID == "folder:"+a.system+"/"+from }), 0)
 		a.snapCarousel()
 		a.ensureVisible()
+		a.scrollY = a.scroll // back on the folder at once, not sliding there
 		return
 	}
 	a.opened = false
@@ -157,7 +157,7 @@ func (a *app) updateSystems(in nav) {
 	ps := a.picks()
 	n := len(ps)
 	if n == 0 { // no system folders yet: only settings make sense
-		if in.back || in.ok || inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+		if in.back || in.ok || rightJustPressed() {
 			a.openMenu()
 		}
 		return
@@ -175,7 +175,7 @@ func (a *app) updateSystems(in nav) {
 	moved := a.cursorMoved()
 	top, bottom := a.sysArea()
 	_, last, _, lastH := a.sysItem(n-1, n)
-	cx, cy := ebiten.CursorPosition()
+	cx, cy := cursorPos()
 	hover := -1
 	for i := range ps {
 		x, y, w, h := a.sysItem(i, n)
@@ -187,12 +187,12 @@ func (a *app) updateSystems(in nav) {
 	if _, y0, _, _ := a.sysItem(0, n); hover >= 0 && moved && a.sysLayout() != "strip" && y0 >= top-1 && last+lastH <= bottom+1 {
 		a.sysSel = hover
 	}
-	click := hover >= 0 && inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft)
+	click := hover >= 0 && leftJustPressed()
 	if click {
 		a.sysSel = hover
 	}
 	switch {
-	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight):
+	case rightJustPressed():
 		a.openMenu()
 	case in.ok || click:
 		a.system = ps[a.sysSel].system
@@ -378,6 +378,9 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 		help = "Put games in system folders (scummvm/, dos/, snes/, psx/… as in ES-DE) inside a game folder, then add it in settings: Tab"
 	}
 	st := a.statusLine(help)
+	if w := float64(a.w) - 2*a.px(th.Pad) - a.barWidth(); a.barWidth() > 0 {
+		st = strings.Join(wrap(st, a.small, w, 1), "")
+	}
 	a.drawText(dst, st, a.small, a.px(th.Pad), float64(a.h)-a.px(th.SmallSize*1.7), th.Dim)
 }
 

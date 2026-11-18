@@ -38,6 +38,9 @@ func pickerArgs(goos, desktop, title string, has func(string) bool) []string {
 	return nil
 }
 
+// PickFolder shows the folder dialog; Android sets its own (the system's folder picker).
+var PickFolder = pickFolder
+
 // pickFolder blocks until the user picks a folder. Cancel returns "" and no error.
 func pickFolder(title string) (string, error) {
 	args := pickerArgs(runtime.GOOS, os.Getenv("XDG_CURRENT_DESKTOP"), title, func(p string) bool {
@@ -68,7 +71,7 @@ func (a *app) browse(r row) {
 		if full {
 			ebiten.SetFullscreen(false)
 		}
-		dir, err := pickFolder("Choose a folder")
+		dir, err := PickFolder("Choose a folder")
 		if full {
 			ebiten.SetFullscreen(true)
 		}

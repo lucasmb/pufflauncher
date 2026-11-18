@@ -83,3 +83,30 @@ func TestThumb(t *testing.T) {
 		t.Fatalf("%d files in the cache, want 1", len(ents))
 	}
 }
+
+// An ES-DE downloaded_media folder is read in place: covers by ROM name (a "Game.m3u/" folder
+// by its full name, a ROM in a subfolder under the same subfolder), as an art folder.
+func TestESDE(t *testing.T) {
+	media, roms := t.TempDir(), "/sd/ROMS/psx"
+	for _, f := range []string{"psx/covers/Alien Trilogy (USA).png", "psx/covers/Ace Combat 3.m3u.jpg", "psx/covers/RPG/Azure Dreams.png", "psx/videos/Alien Trilogy (USA).mp4"} {
+		p := filepath.Join(media, filepath.FromSlash(f))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, nil, 0o644)
+	}
+	rom := func(p string) library.Game {
+		return library.Game{ID: filepath.Base(p), Name: "x", System: "psx", Source: library.FromROM, Path: roms + "/" + p}
+	}
+	for p, want := range map[string]string{
+		"Alien Trilogy (USA).chd":           "psx/covers/Alien Trilogy (USA).png",
+		"Ace Combat 3.m3u/Ace Combat 3.m3u": "psx/covers/Ace Combat 3.m3u.jpg",
+		"RPG/Azure Dreams.chd":              "psx/covers/RPG/Azure Dreams.png",
+		"Other.chd":                         "",
+	} {
+		if c, _ := Find(rom(p), []string{media}); c != filepath.Join(media, filepath.FromSlash(want)) && (want != "" || c != "") {
+			t.Errorf("%s: cover %q, want %q", p, c, want)
+		}
+	}
+	if v := ESDE(media, rom("Alien Trilogy (USA).chd"), "videos", []string{".mp4"}); filepath.Base(v) != "Alien Trilogy (USA).mp4" {
+		t.Errorf("video %q", v)
+	}
+}

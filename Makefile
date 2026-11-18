@@ -25,16 +25,23 @@ OUT  ?=
 ICON ?=
 WINRES := github.com/tc-hib/go-winres@v0.3.3
 
-.PHONY: help build run test race vet fmt fmt-check check cross clean pack scrape bump next-version
+.PHONY: help build run dev profile test race vet fmt fmt-check check cross clean pack scrape bump next-version
 
 help: ## list targets
-	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
 build: ## build bin/pufflauncher
 	go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(BIN) $(PKG)
 
 run: ## open the frontend
 	go run -ldflags '$(LDFLAGS)' $(PKG)
+
+DEV_ADDR ?= localhost:6060
+dev: ## open the frontend for development: debug log on stderr, frame/CPU/memory overlay, pprof
+	go run -ldflags '$(LDFLAGS)' $(PKG) -dev $(DEV_ADDR)
+
+profile: ## while `make dev` runs: record 20 s of CPU use and open it in the browser
+	go tool pprof -http=localhost:0 'http://$(DEV_ADDR)/debug/pprof/profile?seconds=20'
 
 test: ## run all tests
 	go test ./...

@@ -133,15 +133,17 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		refl = 0 // no floor to mirror on
 	}
 	avail := bottom - top
+	zk := 1 + 0.4*max(a.zoom(), 0) // library zoom: the theme's size at 0, 40% bigger at 100%
 	var r float64
 	if vertical {
 		// box_width / box_height bound each item; the ring spans the height
-		f := math.Min(1, (cx1-cx0)*0.9/bw)
+		fit := (cx1 - cx0) * 0.9 / bw
+		f := math.Min(math.Min(1, fit)*zk, fit) // zoom grows it up to the column's width
 		bw, bh = bw*f, bh*f
 		r = math.Min(a.px(ring.Radius)*f, math.Max((avail-bh)/2, bh))
 	} else {
 		// fill the height (box_width / box_height set the shape), so it reads from the couch
-		f := avail * 0.62 / (bh * (1.08 + 0.4*refl)) / th.Box.Zoom // the front box grows by zoom
+		f := avail * 0.62 / (bh * (1.08 + 0.4*refl)) / th.Box.Zoom * zk // the front box grows by the box's zoom
 		bw, bh = bw*f, bh*f
 		r = a.px(ring.Radius) * bh / a.px(th.Shelf.BoxH)
 	}

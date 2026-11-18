@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"math"
 	"strings"
 	"testing"
 
@@ -153,5 +154,92 @@ func TestPaneShareAndSystemTheme(t *testing.T) {
 	}
 	if a.system = "psx"; a.themeName() != "showcase" {
 		t.Fatal(a.themeName())
+	}
+}
+
+// On a landscape phone (2400×1080 at 2.75×) the theme's boxes don't fit a row: zoom still
+// changes their size, and every size fits a row in the view with three or more to it.
+func TestZoomSmallScreen(t *testing.T) {
+	for _, name := range []string{"default", "showcase", "retro-shelf"} {
+		for _, sys := range []string{library.ScummVM, library.SNES, "psx"} { // portrait, landscape and square boxes
+			th, _ := theme.Load(name, nil, "")
+			prev := 0.0
+			for _, z := range []float64{0, 0.5, 1} {
+				a := &app{th: th, w: 2400, h: 1080, scale: 2.75, lib: &library.Library{Games: make([]library.Game, 30)},
+					system: sys, opened: true, cfg: &config.Config{Zoom: z}}
+				a.fitShelf()
+				if a.boxK <= prev || a.rowH() > a.gridBottom()-a.gridTop() || a.colsWith(a.openExtra()) < 3 {
+					t.Fatalf("%s %s zoom %v: boxK %v (was %v) cols %d rowH %v", name, sys, z, a.boxK, prev, a.computeCols(), a.rowH())
+				}
+				prev = a.boxK
+			}
+		}
+	}
+}
+
+// SNES boxes are the theme's box on its side and PlayStation's square, all about the same size.
+func TestBoxShapes(t *testing.T) {
+	th, _ := theme.Load("showcase", nil, "")
+	at := func(sys string) theme.Shelf { return (&app{th: th, boxK: 1, system: sys}).box() }
+	p, l, q := at(library.ScummVM), at(library.SNES), at("psx")
+	if l.BoxW != p.BoxH || l.BoxH != p.BoxW || math.Abs(q.BoxW*q.BoxH-p.BoxW*p.BoxH) > 1e-6 || q.BoxW != q.BoxH {
+		t.Errorf("portrait %vx%v, landscape %vx%v, square %vx%v", p.BoxW, p.BoxH, l.BoxW, l.BoxH, q.BoxW, q.BoxH)
+	}
+}
+
+// A row widened by an open box slides back only as far as it overflows, keeping the open box in view.
+func TestRowShift(t *testing.T) {
+	for _, c := range []struct{ end, ox0, ox1, want float64 }{
+		{900, 100, 300, 0},      // still fits: stays put
+		{1100, 800, 1000, -100}, // overflows by 100: slides back 100
+		{1100, 100, 300, -100},  // open box at the left: the right end still comes back
+		{1300, 900, 1300, -300}, // open box at the right end: it comes fully into view
+		{1400, 20, 1200, -20},   // wider than the shelf: the open box's left edge wins
+	} {
+		if got := rowShift(0, 1000, c.end, c.ox0, c.ox1); got != c.want {
+			t.Errorf("end %v box %v-%v: shift %v, want %v", c.end, c.ox0, c.ox1, got, c.want)
+		}
+	}
+}
+
+// A portrait cover on a landscape shelf (a Super Famicom box among SNES ones) takes only its
+// own width, at the shelf's height; a wide one keeps the slot's width.
+func TestFitShape(t *testing.T) {
+	if w, h := fitShape(0.7, 226, 160); math.Abs(w-112) > 1e-9 || h != 160 {
+		t.Errorf("portrait: %vx%v", w, h)
+	}
+	if w, h := fitShape(2, 226, 160); w != 226 || h != 113 {
+		t.Errorf("landscape: %vx%v", w, h)
+	}
+}
+
+// An open box starts in its cover's shape, eases to a new one when other art arrives, and
+// forgets it once closed; the drawn scroll eases after the target.
+func TestEasedShapeAndScroll(t *testing.T) {
+	a := &app{lib: &library.Library{Games: []library.Game{{ID: "sfc"}, {ID: "next"}}}, shown: []int{0, 1}}
+	if r := a.coverAspect(0, 1.4); r != 1.4 {
+		t.Fatalf("first shape %v, want its own", r)
+	}
+	a.coverAspect(0, 0.7) // the real, portrait art came in
+	a.scroll = 200
+	a.animate()
+	if r := a.openAsp[0][0]; r >= 1.4 || r <= 0.7 {
+		t.Fatalf("one tick in: shape %v, want between", r)
+	}
+	if a.scrollY <= 0 || a.scrollY >= 200 {
+		t.Fatalf("one tick in: scroll %v, want between", a.scrollY)
+	}
+	for range 100 {
+		a.animate()
+	}
+	if r := a.openAsp[0][0]; math.Abs(r-0.7) > 0.01 || a.scrollY != 200 {
+		t.Fatalf("settled: shape %v, scroll %v", r, a.scrollY)
+	}
+	a.sel = 1 // the next game is selected: the box closes
+	for range 100 {
+		a.animate()
+	}
+	if _, ok := a.openAsp[0]; ok || a.open[0] != 0 {
+		t.Fatalf("closed box kept its shape: %v %v", a.openAsp, a.open)
 	}
 }

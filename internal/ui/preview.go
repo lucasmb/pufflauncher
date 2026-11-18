@@ -18,14 +18,18 @@ import (
 
 // The info pane plays the selected game's downloaded video, with its sound unless sounds are
 // off, in place of its art once the game has been selected for previewDelay. ffmpeg decodes
-// it to raw frames (and PCM on a second pipe); without ffmpeg on PATH there is no preview
+// it to raw frames (and PCM on a second pipe); without ffmpeg (see FFmpeg) there is no preview
 // (F3 still opens the video).
 
 const previewDelay = 4 * time.Second
 
+// FFmpeg and FFprobe run the preview's decoding; a host that ships its own (Android) points
+// them at its copies. Set them before New.
+var FFmpeg, FFprobe = "ffmpeg", "ffprobe"
+
 var haveFFmpeg = sync.OnceValue(func() bool {
-	_, err := exec.LookPath("ffmpeg")
-	_, perr := exec.LookPath("ffprobe")
+	_, err := exec.LookPath(FFmpeg)
+	_, perr := exec.LookPath(FFprobe)
 	return err == nil && perr == nil
 })
 
@@ -124,7 +128,7 @@ func (a *app) previewImg(id string) *ebiten.Image {
 // run decodes path at its own pace (-re), looping, until ctx is cancelled; with sound, its
 // audio plays alongside.
 func (p *preview) run(ctx context.Context, path string, sound bool) {
-	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
+	out, err := exec.CommandContext(ctx, FFprobe, "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", path).Output()
 	var sw, sh, fn, fd int
 	if err == nil {
@@ -144,7 +148,7 @@ func (p *preview) run(ctx context.Context, path string, sound bool) {
 		"-map", "0:v:0", "-vf", fmt.Sprintf("scale=%d:%d", w, h), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"}
 	var ar, aw *os.File
 	if sound {
-		if out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a",
+		if out, err := exec.CommandContext(ctx, FFprobe, "-v", "error", "-select_streams", "a",
 			"-show_entries", "stream=index", "-of", "csv=p=0", path).Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
 			if ar, aw, err = os.Pipe(); err == nil {
 				defer ar.Close()
@@ -153,7 +157,7 @@ func (p *preview) run(ctx context.Context, path string, sound bool) {
 			}
 		}
 	}
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd := exec.CommandContext(ctx, FFmpeg, args...)
 	if aw != nil {
 		cmd.ExtraFiles = []*os.File{aw}
 	}

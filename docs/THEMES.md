@@ -175,9 +175,10 @@ gap = 16
 ```toml
 [shelf]
 box_width = 150      # cover size; the carousel scales it to fill the window, keeping this shape
-box_height = 210     # the biggest a box gets: portrait covers fill it, square ones (CD jewel cases)
-                     # are box_width tall, landscape ones (SNES, N64) shorter still. 3D boxes
-                     # (carousel art = "box3d") keep their own shape inside their kind's size
+box_height = 210     # the portrait box (Mega Drive, DVD case, big-box PC). On shelves, systems whose
+                     # boxes are another shape get a box as big in that shape: SNES and N64 the
+                     # same box on its side, PlayStation, Saturn, Sega CD and Dreamcast a square of
+                     # the same area. 3D boxes (carousel art = "box3d") keep their own shape
 spine_width = 34     # spines layout
 gap = 8              # space between boxes
 plank_height = 22
@@ -197,7 +198,9 @@ Spines come from the downloaded spine art, or are generated with the game's name
 spines of landscape boxes (SNES, N64…) sideways; they are stood up so their text reads bottom to top.
 
 The selected box glows in the `accent` colour and lights the board under it; the other boxes are dimmed a
-little, and the one under the mouse rises.
+little, and the one under the mouse rises. Each box casts a soft shadow on the board in front of it, which
+fades as the box lifts. Rows fill the shelf and are centred on it; in the spines layout, a row whose
+selected box turns to face you slides along only as far as it must to keep that box on the shelf.
 
 **Decorations.** `decor` puts a plant, a figure or a stack of magazines on the shelves, so a long bookcase
 doesn't look like a wall of spines. Every shelf keeps `decor_width` free for one: the first shelf at its left
@@ -353,7 +356,8 @@ launch_time = 1.6    # seconds, 0..5; the game starts once it is done
 media = "auto"       # what "open" slides into the drive: auto, cd, floppy or cartridge
 ```
 
-With `media = "auto"` each game gets its own medium: the version tags in its name decide first
+With `media = "auto"` a console's games get its medium (see [SYSTEMS.md](SYSTEMS.md#media-and-boxes)). On DOS,
+ScummVM and the PC Engine, which vary, each game gets its own: the version tags in its name decide first
 ("CD", "Talkie", "FM-Towns", "Sega CD" → CD; "NES", "Mega Drive" → cartridge; "Floppy", "Amiga",
 "Atari ST" → floppy), then ScreenScraper's support type when it names one medium, then its scraped year (before 1994 → floppy), else CD. Its scraped disc art is
 used when it has some. The info pane shows the result under "Medium". A fixed `cd`, `floppy` or

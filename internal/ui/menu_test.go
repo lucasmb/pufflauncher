@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"golang.org/x/image/font/gofont/goregular"
@@ -198,5 +199,39 @@ func TestFitLeft(t *testing.T) {
 	}
 	if got := fitLeft("short", f, 1000); got != "short" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Without a keyboard (Android) a settings row is edited in the host's text box: OK saves the
+// trimmed text, Cancel keeps the old value.
+func TestStartEditTextBox(t *testing.T) {
+	defer func() { TextInput = nil }()
+	for _, c := range []struct {
+		ok   bool
+		want string
+	}{{true, "new"}, {false, "old"}} {
+		got := make(chan struct{})
+		TextInput = func(title, value string, secret bool) (string, bool, error) {
+			defer close(got)
+			if title != "Name" || value != "old" || !secret {
+				t.Errorf("asked %q %q %v", title, value, secret)
+			}
+			return " new ", c.ok, nil
+		}
+		v := "old"
+		a := &app{}
+		a.mu.Lock()
+		a.startEdit(row{label: "Name", edit: &v, secret: true}, v)
+		picking := a.menu.picking
+		a.mu.Unlock()
+		<-got
+		for a.mu.Lock(); a.menu.picking; a.mu.Lock() { // the box's goroutine saves under the lock, then clears it
+			a.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+		if !picking || v != c.want || a.menu.editing {
+			t.Fatalf("ok %v: picking %v value %q editing %v", c.ok, picking, v, a.menu.editing)
+		}
+		a.mu.Unlock()
 	}
 }

@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
 	"github.com/lucasmb/pufflauncher/internal/scrape"
@@ -106,6 +109,58 @@ func filter(games []library.Game, q, sys, group, sort string, info func(library.
 	}
 	slices.SortStableFunc(out, func(i, j int) int { return cmp.Compare(boolInt(games[j].Favorite), boolInt(games[i].Favorite)) })
 	return out
+}
+
+// sortKey is the group g falls in under sort, shown where a group starts: the first letter
+// of its name ("#" for digits and symbols), its year, its stars, its genre or when it was last
+// played. Favorites and folders, which come first whatever the order, are groups of their own.
+func sortKey(g library.Game, in scrape.Info, sort string, now time.Time) string {
+	switch {
+	case isFolder(g):
+		return "Folders"
+	case g.Favorite:
+		return "Favorites"
+	}
+	switch sort {
+	case "":
+		if r, _ := utf8.DecodeRuneInString(g.Name); unicode.IsLetter(r) {
+			return string(unicode.ToUpper(r))
+		}
+		return "#"
+	case "year":
+		if len(in.Year) >= 4 {
+			return in.Year[:4]
+		}
+		return cmp.Or(in.Year, "Year unknown")
+	case "rating":
+		s := score(g, in)
+		if s < 0 {
+			return "Unrated"
+		}
+		n := int(s/4 + 0.5) // out of 5, as the pane's stars
+		if n == 1 {
+			return "1 star"
+		}
+		return strconv.Itoa(n) + " stars"
+	case "genre":
+		if f := firstGenre(in); f != "" {
+			return strings.ToUpper(f[:1]) + f[1:]
+		}
+		return "No genre"
+	case "recent":
+		switch d := now.Sub(time.Unix(g.LastPlayed, 0)); {
+		case g.LastPlayed == 0:
+			return "Never played"
+		case d < 24*time.Hour:
+			return "Today"
+		case d < 7*24*time.Hour:
+			return "This week"
+		case d < 31*24*time.Hour:
+			return "This month"
+		}
+		return "Earlier"
+	}
+	return ""
 }
 
 func boolInt(b bool) int {

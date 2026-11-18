@@ -243,13 +243,13 @@ func (s *ScreenScraper) SystemLogos(ctx context.Context, systems []string, dir s
 		if u == "" {
 			continue
 		}
-		if _, err = download(ctx, u, filepath.Join(dir, sys, logoName)); err != nil {
+		if _, err := download(ctx, u, filepath.Join(dir, sys, logoName)); err != nil {
 			slog.Warn("system logo", "system", sys, "err", err)
 			continue
 		}
 		got++
 	}
-	return got, err
+	return got, nil // a failed logo is logged; the others still count
 }
 
 // find looks a game up by name among ScreenScraper system sys's games.

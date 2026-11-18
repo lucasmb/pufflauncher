@@ -10,6 +10,8 @@
 //	pufflauncher tidy-media [-n] [DIR]  move media saved the old flat way into <system>/<game>/ folders
 //	pufflauncher run [-extract] <id>
 //	pufflauncher version      print the version
+//	pufflauncher -dev localhost:6060  developer mode: debug log on stderr too, a frame, CPU
+//	                            and memory overlay, and pprof at http://localhost:6060/debug/pprof/
 //
 // Settings live in config.toml in the config dir (see `pufflauncher -h`).
 package main
@@ -19,11 +21,13 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	_ "net/http/pprof" // served only with -dev
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/lucasmb/pufflauncher/internal/config"
@@ -57,12 +61,19 @@ func run(args []string) error {
 	fl := flag.NewFlagSet("pufflauncher", flag.ExitOnError)
 	binFlag := fl.String("scummvm", "", "path to the scummvm binary (overrides config.toml)")
 	extract := fl.Bool("extract", false, "run: extract archives instead of mounting them")
+	dev := fl.String("dev", "", "developer mode: debug log also on stderr, a frame/CPU/memory overlay and pprof on this address (localhost:6060)")
 	fl.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [add <dir>... | scan | list | scrape [-system NAME] [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | tidy-media [-n] [DIR] | version]")
+		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [-dev localhost:6060] [add <dir>... | scan | list | scrape [-system NAME] [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | tidy-media [-n] [DIR] | version]")
 		fmt.Fprintln(os.Stderr, "config:", conf)
 	}
 	fl.Parse(args)
-	if f, err := openLog(cache); err != nil {
+	var mirror io.Writer
+	if *dev != "" {
+		os.Setenv("PUFFLAUNCHER_LOG", "debug")
+		mirror, ui.DevHUD = os.Stderr, true
+		go func() { slog.Error("pprof", "err", http.ListenAndServe(*dev, nil)) }()
+	}
+	if f, err := library.OpenLog(cache, mirror); err != nil {
 		fmt.Fprintln(os.Stderr, "pufflauncher: no log file:", err) // keep going, logging to stderr
 	} else {
 		defer f.Close()
@@ -72,7 +83,7 @@ func run(args []string) error {
 
 	cfg, existed, err := config.Load(conf)
 	if err != nil {
-		return fmt.Errorf("%s: %w", cfg.Path(), err)
+		return fmt.Errorf("%s: %w", filepath.Join(conf, "config.toml"), err) // cfg is nil here
 	}
 	lib, err := library.Load(conf, cache)
 	if err != nil {
@@ -220,6 +231,14 @@ func run(args []string) error {
 		}
 		g.LastPlayed = time.Now().Unix()
 		err = lib.Run(bin, g, o)
+		played := *g
+		// The window or a scan may have saved the library while the game ran: save onto theirs.
+		if _, rerr := lib.Reload(); rerr != nil {
+			slog.Warn("reload library", "err", rerr)
+		}
+		if p := lib.Find(played.ID); p != nil {
+			p.LastPlayed, p.GameID, p.Name = played.LastPlayed, played.GameID, played.Name
+		}
 		if serr := lib.Save(); serr != nil && err == nil {
 			err = serr // keep the detected gameId/name
 		}
@@ -228,28 +247,6 @@ func run(args []string) error {
 	fl.Usage()
 	os.Exit(2)
 	return nil
-}
-
-// openLog sends slog output to <cache>/pufflauncher.log. The previous log is kept as
-// pufflauncher.log.1 once it passes 5 MB. PUFFLAUNCHER_LOG=debug logs more detail.
-func openLog(cache string) (*os.File, error) {
-	if err := os.MkdirAll(cache, 0o755); err != nil {
-		return nil, err
-	}
-	p := filepath.Join(cache, "pufflauncher.log")
-	if st, err := os.Stat(p); err == nil && st.Size() > 5<<20 {
-		os.Rename(p, p+".1")
-	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	level := slog.LevelInfo
-	if strings.EqualFold(os.Getenv("PUFFLAUNCHER_LOG"), "debug") {
-		level = slog.LevelDebug
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: level})))
-	return f, nil
 }
 
 // packCmd converts each source to a .sqsh image and reports the space saved.

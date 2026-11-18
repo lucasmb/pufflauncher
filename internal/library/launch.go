@@ -33,6 +33,16 @@ type LaunchOpts struct {
 	Program string
 }
 
+// CoreRunner, when set, plays every system with a RetroArch core named, not found, through
+// this program: for hosts that start RetroArch themselves and can't see its cores. Programs and
+// core paths in the config are ignored then.
+var CoreRunner string
+
+// HostApps, when set (with CoreRunner), lists the host's other programs for system sys, by
+// name: offered next to the cores in settings. Command runs a chosen one as `<name> <game>`,
+// the game being its file, or for ScummVM its game id.
+var HostApps func(sys string) []string
+
 // Standalone is the config.toml `emulators` value that plays a system with its own program.
 const Standalone = "standalone"
 
@@ -42,6 +52,20 @@ const Standalone = "standalone"
 func Opts(c *config.Config, sys string) (o LaunchOpts, err error) {
 	s := SystemOf(sys)
 	choice := c.Emulators[sys]
+	if CoreRunner != "" {
+		o.RetroArch = CoreRunner
+		switch {
+		case HostApps != nil && slices.Contains(HostApps(sys), choice):
+			o.RetroArch, o.Program = "", choice
+		case choice != "" && choice != Standalone && !strings.ContainsAny(choice, `/\`):
+			o.Core = choice
+		case len(s.Cores) > 0:
+			o.Core = s.Cores[0]
+		default:
+			err = fmt.Errorf("no RetroArch core plays %s", s.Label)
+		}
+		return o, err
+	}
 	if choice == "" {
 		switch {
 		case sys == ScummVM || sys == DOS:
@@ -86,6 +110,15 @@ func Opts(c *config.Config, sys string) (o LaunchOpts, err error) {
 // it, plus a cleanup func the caller must run after the command exits.
 func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(), error) {
 	noop := func() {}
+	if CoreRunner != "" && o.Program != "" { // a host app: it finds the game's files itself
+		content := g.Path
+		if g.Sys() == ScummVM {
+			if content = g.GameID; content == "" {
+				return nil, nil, fmt.Errorf("%s has no game id: add a .scummvm file naming it to its folder", g.Name)
+			}
+		}
+		return exec.Command(o.Program, content), noop, nil
+	}
 	switch sys := g.Sys(); {
 	case sys == DOS && g.Source == FromROM: // .zip / .dosz: DOSBox Pure only
 		if o.Core == "" {
@@ -95,8 +128,10 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 	case sys == DOS:
 		dir := g.Path
 		if g.Source == FromArchive {
-			// Extracted, never mounted: DOS games write saves and setup into their own folder.
-			d, err := l.extracted(g.Path, o.Progress)
+			// Extracted, never mounted: DOS games write saves and setup into their own folder,
+			// so it lives in the config dir, by game, not in the cache, which may be cleared.
+			// shortcut: a replaced image is not extracted again (that would lose its saves); delete <config>/dos/<id> for the new one.
+			d, err := l.extracted(g.Path, filepath.Join(l.ConfDir, "dos", g.ID), o.Progress)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -140,12 +175,18 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 		return nil, nil, err
 	}
 	run := func(dir, gameID string) (*exec.Cmd, error) {
+		f := ""
+		if hasExt(dir, scummvmFiles) && !isDir(dir) { // a .scummvm file right in scummvm/: it names the game, its folder holds it
+			f, dir = dir, filepath.Dir(dir)
+		}
 		if o.Core == "" {
 			return scummvm.PathCommand(bin, dir, gameID, saves, args...), nil
 		}
-		f, err := anyFile(dir)
-		if err != nil {
-			return nil, err
+		if f == "" {
+			var err error
+			if f, err = anyFile(dir); err != nil {
+				return nil, err
+			}
 		}
 		return scummvm.RetroArchCommand(o.RetroArch, o.Core, f, o.Extra...), nil
 	}
@@ -163,7 +204,7 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 		slog.Info("mounted", "image", g.Path, "dir", d)
 		dir, cleanup = d, unmount
 	} else {
-		d, err := l.extracted(g.Path, o.Progress)
+		d, err := l.extracted(g.Path, "", o.Progress)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -291,23 +332,33 @@ func (l *Library) Run(bin string, g *Game, o LaunchOpts) error {
 	return err
 }
 
-// extracted returns the cache dir holding path's contents, extracting it first if needed.
+// extracted returns the dir holding path's contents, extracting it first if needed: dst, or
+// when dst is "" a cache dir keyed by the image's path, size and mtime.
 // shortcut: cache grows without limit, add an LRU size cap when disks start filling up.
-func (l *Library) extracted(path string, progress func(string)) (string, error) {
+func (l *Library) extracted(path, dst string, progress func(string)) (string, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
 	abs, _ := filepath.Abs(path)
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", abs, st.Size(), st.ModTime().UnixNano())))
-	root := filepath.Join(l.CacheDir, "extract")
-	dst := filepath.Join(root, hex.EncodeToString(sum[:8]))
+	cached := filepath.Join(l.CacheDir, "extract", hex.EncodeToString(sum[:8]))
+	if dst == "" {
+		dst = cached
+	}
+	root := filepath.Dir(dst)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(dst); errors.Is(err, fs.ErrNotExist) && dst != cached {
+		// A copy older versions extracted to the cache holds the saves made so far; usually there is none.
+		if err := os.Rename(cached, dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("could not move the old extracted copy (its saves stay there)", "from", cached, "to", dst, "err", err)
+		}
+	}
 	if _, err := os.Stat(dst); err == nil {
 		return dst, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
 	// Extract into a temp dir and rename, so a crash never leaves a half-made cache entry.

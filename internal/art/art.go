@@ -4,6 +4,7 @@
 // and spine.<ext> (see library.MediaFolder), then for <key>.<ext> (cover) and <key>-spine.<ext>
 // where key is the game id, its name, or the archive/folder name;
 // in the game's own folder it also accepts cover.<ext>, box.<ext> and spine.<ext>.
+// An ES-DE downloaded_media folder works as an art folder too, read in place (see ESDE).
 package art
 
 import (
@@ -13,6 +14,7 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,7 +36,7 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 		base := filepath.Base(g.Path)
 		keys = append(keys, strings.TrimSuffix(base, filepath.Ext(base)))
 		own = g.Path
-		if g.Source == library.FromArchive || g.Source == library.FromROM {
+		if g.Source != library.FromDir || isFile(own) { // a file (image, ROM, .scummvm right in scummvm/): look beside it
 			own = filepath.Dir(g.Path)
 		}
 	}
@@ -57,6 +59,9 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 		if spine == "" {
 			spine = look(d, spines)
 		}
+		if cover == "" {
+			cover = ESDE(d, g, "covers", exts)
+		}
 	}
 	if own != "" {
 		if cover == "" {
@@ -67,6 +72,27 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 		}
 	}
 	return cover, spine
+}
+
+// ESDE is g's media in dir when dir is an ES-DE downloaded_media folder, which keeps it as
+// <system>/<kind>/<ROM path in the system folder, without extension>.<ext> (kind: "covers",
+// "videos"…); "" if it has none. ES-DE has no spines.
+func ESDE(dir string, g library.Game, kind string, exts []string) string {
+	if g.Source != library.FromROM {
+		return ""
+	}
+	p := filepath.ToSlash(g.Path)
+	if d := path.Dir(p); path.Base(d) == path.Base(p) { // a folder named like a ROM: ES-DE names it in full
+		p = d
+	} else {
+		p = strings.TrimSuffix(p, path.Ext(p))
+	}
+	i := strings.LastIndex(p, "/"+g.Sys()+"/")
+	if i < 0 {
+		return ""
+	}
+	sub, name := path.Split(p[i+len(g.Sys())+2:])
+	return Lookup(filepath.Join(dir, g.Sys(), kind, filepath.FromSlash(sub)), []string{name}, exts)
 }
 
 // Lookup is the first file in dir named name+ext for names in order and exts, in any case;
@@ -181,4 +207,9 @@ func Thumb(path string, maxH int, cacheDir string) (image.Image, error) {
 		}
 	}
 	return img, nil
+}
+
+func isFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }

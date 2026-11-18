@@ -236,6 +236,12 @@ func names(g library.Game) []string { return []string{library.ArtKey(g), g.ID} }
 // cover.png, spine.png, manual.pdf, video.mp4, info.json, box3d.png…
 func Folder(dir string, g library.Game) string { return filepath.Join(dir, library.MediaFolder(g)) }
 
+// esdeKinds are ES-DE's downloaded_media folders for our media kinds (see art.ESDE).
+var esdeKinds = map[string]string{
+	"manual": "manuals", "video": "videos", "box3d": "3dboxes", "back": "backcovers", "disc": "physicalmedia",
+	"marquee": "marquees", "screenshot": "screenshots", "titlescreen": "titlescreens", "fanart": "fanart", "mix": "miximages",
+}
+
 // Media returns g's downloaded manual, video or extra image ("manual", "video" or an
 // Extra.Name) in dir, or "": in its folder, else under the old flat name <key>-<kind>.<ext>.
 func Media(dir string, g library.Game, kind string) string {
@@ -250,7 +256,10 @@ func Media(dir string, g library.Game, kind string) string {
 	for _, n := range names(g) {
 		flat = append(flat, n+"-"+kind)
 	}
-	return art.Lookup(dir, flat, exts)
+	if p := art.Lookup(dir, flat, exts); p != "" || esdeKinds[kind] == "" {
+		return p
+	}
+	return art.ESDE(dir, g, esdeKinds[kind], exts)
 }
 
 // Info is what a provider knows about a game, saved as info.json in its folder.
@@ -407,6 +416,3 @@ func dropOthers(saved string) {
 		}
 	}
 }
-
-// parens matches a name's "(Windows/Spanish)" style variant brackets.
-var parens = regexp.MustCompile(`\s*[\(\[][^\)\]]*[\)\]]`)

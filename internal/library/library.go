@@ -158,7 +158,18 @@ func (l *Library) Save() error {
 		return err
 	}
 	tmp := filepath.Join(l.ConfDir, "library.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync() // else a power cut right after the rename can leave an empty library.json
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, filepath.Join(l.ConfDir, "library.json")); err != nil {
@@ -191,9 +202,13 @@ func (l *Library) Scan(bin string, roots []string) (skipped []string, err error)
 // ScanSystem is Scan for one system's folders (only, a folder name like "snes"); the other
 // systems' games are kept as they are. "" scans them all.
 func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped []string, err error) {
-	old := map[string]Game{} // keyed by source+path, which is stable across scans
+	old := map[string]Game{}    // keyed by source+path, which is stable across scans
+	legacy := map[string]Game{} // a .scummvm file right in scummvm/ once had that folder as its path
 	for _, g := range l.Games {
 		old[string(g.Source)+"|"+g.Path] = g
+		if g.Source == FromDir && g.GameID != "" {
+			legacy[g.Path+"|"+g.GameID] = g
+		}
 	}
 	note := func(p string) {
 		if l.OnScan != nil {
@@ -249,7 +264,12 @@ func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped [
 		key := string(g.Source) + "|" + g.Path
 		seen[key] = true
 		g.Added, g.Seen = now.Unix(), now.Unix()
-		if o, ok := old[key]; ok {
+		o, ok := old[key]
+		if lo, lok := legacy[filepath.Dir(g.Path)+"|"+g.GameID]; !ok && lok && g.Source == FromDir && hasExt(g.Path, scummvmFiles) {
+			o, ok = lo, true
+			seen[string(lo.Source)+"|"+lo.Path] = true // carried over, not missing
+		}
+		if ok {
 			g.ID, g.SavePath, g.Args, g.Favorite, g.LastPlayed, g.Stars = o.ID, o.SavePath, o.Args, o.Favorite, o.LastPlayed, o.Stars
 			if o.Added != 0 {
 				g.Added = o.Added
@@ -278,7 +298,7 @@ func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped [
 	}
 	for i, g := range found {
 		k := g.Sys() + "|" + filepath.Base(g.Path)
-		if old[string(g.Source)+"|"+g.Path].ID != "" || len(gone[k]) != 1 {
+		if g.ID != "" || len(gone[k]) != 1 { // already known, or carried over from its old path
 			continue
 		}
 		o := gone[k][0]
@@ -295,12 +315,22 @@ func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped [
 	}
 	found = append(found, kept...)
 	// Known games get their IDs first, so a new game of the same name can't take an old
-	// one's ID (and with it that game's save folder, saves/<id>).
-	used := map[string]bool{}
-	for _, g := range found {
-		if g.ID != "" {
-			used[g.ID] = true
+	// one's ID (and with it that game's save folder, saves/<id>). A repeated ID (older scans
+	// gave .scummvm files right in scummvm/ one shared ID) stays with the game named like it
+	// ("sky" with Sky), else the first; the others get new ones.
+	keep := map[string]int{} // ID → index of the game that keeps it
+	for i, g := range found {
+		j, ok := keep[g.ID]
+		if g.ID != "" && (!ok || g.ID == slug(g.Name) && found[j].ID != slug(found[j].Name)) {
+			keep[g.ID] = i
 		}
+	}
+	used := map[string]bool{}
+	for i, g := range found {
+		if g.ID != "" && keep[g.ID] != i {
+			found[i].ID = ""
+		}
+		used[g.ID] = g.ID != ""
 	}
 	for i := range found {
 		if found[i].ID == "" {
@@ -375,8 +405,8 @@ func scanScummVM(bin, dir string, note func(string)) []Game {
 				named[p] = true
 				games = append(games, g)
 			}
-		case hasExt(p, scummvmFiles): // right in scummvm/: the data is there too
-			games = append(games, Game{Name: fileTitle(p), Source: FromDir, Path: dir, GameID: scummvmID(p), System: ScummVM})
+		case hasExt(p, scummvmFiles): // right in scummvm/: the data is there too. Path is the file, so each game has its own
+			games = append(games, Game{Name: fileTitle(p), Source: FromDir, Path: p, GameID: scummvmID(p), System: ScummVM})
 		case archive.IsSquash(p):
 			games = append(games, Game{Name: fileTitle(p), Source: FromArchive, Path: p, System: ScummVM})
 		}
@@ -483,7 +513,7 @@ func Query(g Game) string { return Title(cmp.Or(strings.ReplaceAll(g.Title, ": "
 // Title turns a game name into a search title: no "(Windows/Spanish)" variants,
 // no file-name underscores, digits split from letters ("Phantasmagoria2" -> "Phantasmagoria 2").
 func Title(name string) string {
-	name = variant.ReplaceAllString(name, " ")
+	name = Variant.ReplaceAllString(name, " ")
 	name = strings.NewReplacer("_", " ", ".", " ").Replace(name)
 	name = letterDigit.ReplaceAllString(name, "$1 $2")
 	return strings.Join(strings.Fields(name), " ")
@@ -516,7 +546,7 @@ func ArtKey(g Game) string {
 }
 
 var (
-	variant     = regexp.MustCompile(`\s*[\(\[][^\)\]]*[\)\]]`)
+	Variant     = regexp.MustCompile(`\s*[\(\[][^\)\]]*[\)\]]`) // a name's "(Windows/Spanish)" style brackets
 	letterDigit = regexp.MustCompile(`([a-zA-Z])(\d)`)
 	nonSlug     = regexp.MustCompile(`[^a-z0-9]+`)
 	unsafeName  = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`) // not allowed in a folder name on some system

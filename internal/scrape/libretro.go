@@ -124,7 +124,7 @@ func cutArticle(s string) (base, art string, ok bool) {
 // variantWords are the words inside a name's brackets, e.g. "windows", "spanish".
 func variantWords(s string) map[string]bool {
 	w := map[string]bool{}
-	for _, m := range parens.FindAllString(strings.ToLower(s), -1) {
+	for _, m := range library.Variant.FindAllString(strings.ToLower(s), -1) {
 		for _, f := range nonWord.Split(m, -1) {
 			if f != "" {
 				w[f] = true

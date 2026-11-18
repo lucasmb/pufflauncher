@@ -375,7 +375,10 @@ func gameColor(name string, v float64) theme.Color {
 }
 
 func (a *app) makeCover(g library.Game) *ebiten.Image {
-	w, h := a.px(a.box().BoxW), a.px(a.box().BoxH)
+	// Never smaller than the theme's size: the text is theme-sized, and a box shrunk to fit a
+	// small screen would cut every word. Drawing scales it to the box.
+	k := max(1, 1/a.boxK)
+	w, h := a.px(a.box().BoxW*k), a.px(a.box().BoxH*k)
 	img := ebiten.NewImage(int(w), int(h))
 	if isFolder(g) { // a folder icon with the folder's name on it
 		fw := w * 0.9

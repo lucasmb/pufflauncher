@@ -2,6 +2,7 @@ package library
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -106,6 +107,39 @@ func TestOpts(t *testing.T) {
 	}
 }
 
+// With a CoreRunner every system plays a core by name: the choice if it is a name, else the first.
+func TestOptsCoreRunner(t *testing.T) {
+	CoreRunner = "runner"
+	defer func() { CoreRunner = "" }()
+	c, _, _ := config.Load(t.TempDir())
+	c.Emulators["snes"], c.Emulators["gb"], c.Emulators["dos"] = "/cores/bsnes_libretro.so", "sameboy", Standalone
+	for sys, core := range map[string]string{SNES: "snes9x", "gb": "sameboy", DOS: "dosbox_pure"} {
+		if o, err := Opts(c, sys); err != nil || o.Core != core || o.RetroArch != "runner" || o.Program != "" {
+			t.Errorf("%s: %+v %v", sys, o, err)
+		}
+	}
+	if _, err := Opts(c, "nosuch"); err == nil {
+		t.Error("a system with no cores should explain itself")
+	}
+	HostApps = func(sys string) []string { return []string{"App"} }
+	defer func() { HostApps = nil }()
+	c.Emulators["psx"] = "App"
+	o, err := Opts(c, "psx")
+	if err != nil || o.Program != "App" || o.Core != "" || o.RetroArch != "" {
+		t.Fatalf("app: %+v %v", o, err)
+	}
+	l := &Library{}
+	for _, g := range []Game{{System: "psx", Source: FromROM, Path: "/r/psx/a.pbp"}, {System: ScummVM, Source: FromDir, Path: "/r/s/sky", GameID: "sky"}} {
+		cmd, _, err := l.Command("", &g, o)
+		if want := []string{"App", map[bool]string{true: "sky", false: g.Path}[g.System == ScummVM]}; err != nil || !reflect.DeepEqual(cmd.Args, want) {
+			t.Errorf("%s: %v %v", g.System, cmd.Args, err)
+		}
+	}
+	if _, _, err := l.Command("", &Game{System: ScummVM, Source: FromDir, Path: "/r/s/x"}, o); err == nil {
+		t.Error("a ScummVM game without an id should explain itself")
+	}
+}
+
 func TestRetroArchCommand(t *testing.T) {
 	game := t.TempDir()
 	os.Mkdir(filepath.Join(game, "sub"), 0o755)
@@ -122,5 +156,68 @@ func TestRetroArchCommand(t *testing.T) {
 	hook := filepath.Join(l.CacheDir, "retroarch", "dig-es.scummvm")
 	if b, _ := os.ReadFile(hook); err != nil || string(b) != "dig-es" || cmd.Args[len(cmd.Args)-1] != hook {
 		t.Fatalf("target: %v %v %q", cmd.Args, err, b)
+	}
+}
+
+// The media and box shape tables name real systems, so a typo can't silently fall back.
+func TestSystemTablesNameSystems(t *testing.T) {
+	for _, m := range []map[string]string{media, boxShapes} {
+		for sys := range m {
+			if SystemOf(sys).Exts == nil {
+				t.Errorf("%q is not a known console", sys)
+			}
+		}
+	}
+	if Medium("megadrive") != "cartridge" || Medium("psx") != "cd" || Medium(DOS) != "" || BoxShape(SNES) != "landscape" || BoxShape("gb") != "portrait" {
+		t.Error("table lookups")
+	}
+}
+
+// A .scummvm file right in scummvm/ plays from that folder, and the core gets the file itself,
+// not the folder's first .scummvm file (another game's).
+func TestCommandRootScummVMFile(t *testing.T) {
+	l := &Library{ConfDir: t.TempDir()}
+	sv := t.TempDir()
+	os.WriteFile(filepath.Join(sv, "A.scummvm"), []byte("samnmax"), 0o644)
+	sky := filepath.Join(sv, "Sky.scummvm")
+	os.WriteFile(sky, []byte("sky"), 0o644)
+	g := &Game{ID: "sky", Source: FromDir, Path: sky, GameID: "sky"}
+	cmd, _, err := l.Command("scummvm", g, LaunchOpts{})
+	if err != nil || cmd.Args[1] != "--path="+sv {
+		t.Fatalf("scummvm: %v %v", cmd.Args, err)
+	}
+	cmd, _, err = l.Command("", g, LaunchOpts{RetroArch: "retroarch", Core: "scummvm.so"})
+	if want := []string{"retroarch", "-L", "scummvm.so", sky}; err != nil || !reflect.DeepEqual(cmd.Args, want) {
+		t.Fatalf("core: %v %v", cmd.Args, err)
+	}
+}
+
+// A DOS image is extracted into the config dir by game, so its saves outlive a cleared cache,
+// and a copy older versions extracted to the cache (with its saves) is moved there.
+func TestDOSImageExtractsToConfig(t *testing.T) {
+	if _, err := exec.LookPath("mksquashfs"); err != nil {
+		t.Skip("no mksquashfs")
+	}
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "game.bat"), []byte("GAME.EXE"), 0o644)
+	img := filepath.Join(t.TempDir(), "Game.sqsh")
+	if out, err := exec.Command("mksquashfs", src, img, "-noappend", "-quiet").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	l := &Library{ConfDir: t.TempDir(), CacheDir: t.TempDir()}
+	g := &Game{ID: "game", Source: FromArchive, Path: img, System: DOS}
+
+	cached, err := l.extracted(img, "", nil) // what older versions did for DOS images too
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(cached, "SAVE.000"), []byte("x"), 0o644)
+	cmd, _, err := l.Command("", g, LaunchOpts{Program: "dosbox"})
+	want := filepath.Join(l.ConfDir, "dos", "game")
+	if err != nil || cmd.Dir != want {
+		t.Fatalf("dir %q, want %q: %v", cmd.Dir, want, err)
+	}
+	if _, err := os.Stat(filepath.Join(want, "SAVE.000")); err != nil {
+		t.Fatal("the old copy's save was not carried over:", err)
 	}
 }

@@ -3,7 +3,10 @@ package ui
 import (
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/lucasmb/pufflauncher/internal/config"
 	"github.com/lucasmb/pufflauncher/internal/library"
@@ -112,5 +115,40 @@ func TestNextRating(t *testing.T) {
 	}
 	if nextRating(3) != 3.5 { // whole stars saved by older versions carry on
 		t.Fatal("from 3")
+	}
+}
+
+// Under every order each group is one run, so a group's tag shows once, where it starts.
+func TestSortKeysContiguous(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	names := []string{"Zelda", "aladdin", "Axelay", "1942", "007 Racing", "Écran", "Bomberman", "batman", "[BIOS] x", "Chrono"}
+	years := []string{"1993", "", "1991-04-01", "1984", "2000", "1993-12", "", "1990", "", "1995"}
+	scores := []string{"16", "", "12.5", "9", "", "17", "3", "15", "", "19"}
+	genres := []string{"Action / RPG", "Platform", "Shooter", "", "Shooter, Racing", "action", "Puzzle", "Platform", "", "RPG"}
+	var gs []library.Game
+	infos := map[string]scrape.Info{}
+	for i, n := range names {
+		id := strconv.Itoa(i)
+		gs = append(gs, library.Game{ID: id, Name: n, Favorite: i == 4 || i == 7, Stars: float64(i%3) * 2, LastPlayed: now.Unix() - int64(i*i*i)*3600})
+		infos[id] = scrape.Info{Year: years[i], Score: scores[i], Genre: genres[i]}
+	}
+	gs[2].LastPlayed = 0
+	slices.SortFunc(gs, func(a, b library.Game) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	info := func(g library.Game) scrape.Info { return infos[g.ID] }
+	for _, sort := range sorts {
+		var keys []string
+		for _, i := range filter(gs, "", library.ScummVM, "", sort, info) {
+			k := sortKey(gs[i], info(gs[i]), sort, now)
+			if n := len(keys); n > 0 && keys[n-1] != k && slices.Contains(keys, k) {
+				t.Errorf("sort %q: group %q starts twice: %v then %q", sort, k, keys, k)
+			}
+			keys = append(keys, k)
+		}
+		if keys[0] != "Favorites" || slices.Contains(keys, "") {
+			t.Errorf("sort %q: %v", sort, keys)
+		}
+	}
+	if k := sortKey(library.Game{Name: "1942"}, scrape.Info{}, "", now); k != "#" {
+		t.Errorf("digits: %q", k)
 	}
 }
