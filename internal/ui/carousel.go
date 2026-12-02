@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
 
 	"github.com/lucasmb/pufflauncher/internal/theme"
 )
@@ -15,6 +16,12 @@ import (
 // towards it; sel is carTarget modulo the game count.
 
 func (a *app) carousel() bool { return a.th.Layout == theme.Carousel }
+
+// ringLabels reports whether the carousel names each sort group over its first box: a
+// horizontal ring, so there is room above the boxes, holding several groups.
+func (a *app) ringLabels() bool {
+	return a.carousel() && a.th.Ring.Orientation == "horizontal" && a.groupStart(0)
+}
 
 // spin turns the carousel by d slots and selects the game that lands in front.
 func (a *app) spin(d int) {
@@ -123,7 +130,8 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		return
 	}
 	th, ring := a.th, a.th.Ring
-	vertical := ring.Orientation == "vertical"
+	wheel := ring.Orientation == "wheel"                // a flat spin wheel facing the viewer, hub off to the side
+	vertical := ring.Orientation == "vertical" || wheel // sized and placed like the drum
 	cx0, cx1 := a.content()
 	top, bottom := a.gridTop(), a.gridBottom()
 	clip := dst.SubImage(rect(cx0, top-a.px(4), cx1, bottom)).(*ebiten.Image)
@@ -138,9 +146,13 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 	if vertical {
 		// box_width / box_height bound each item; the ring spans the height
 		fit := (cx1 - cx0) * 0.9 / bw
-		f := math.Min(math.Min(1, fit)*zk, fit) // zoom grows it up to the column's width
+		hk := math.Min(1, float64(a.h)/a.px(800))  // themes are made for ~800-tall windows: a shorter one (a phone) shrinks the items with it
+		f := math.Min(math.Min(1, fit)*hk*zk, fit) // zoom grows it up to the column's width
 		bw, bh = bw*f, bh*f
 		r = math.Min(a.px(ring.Radius)*f, math.Max((avail-bh)/2, bh))
+		if wheel { // a big, gently curved rim, with room on it for the zoomed front item
+			r = math.Max(a.px(ring.Radius)*f, bh*th.Box.Zoom*1.1/(ring.Spacing*math.Pi/180))
+		}
 	} else {
 		// fill the height (box_width / box_height set the shape), so it reads from the couch
 		f := avail * 0.62 / (bh * (1.08 + 0.4*refl)) / th.Box.Zoom * zk // the front box grows by the box's zoom
@@ -153,16 +165,21 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 	c := cam{dist: r * 1.8}
 	front := v3{(cx0 + cx1) / 2, top + (avail-bh*(1+0.4*refl))/2 + bh*0.54, 0}
 	c.vx, c.vy = front.x, front.y
+	side := 1.0 // wheel: the hub is right of the front item, or left
 	if vertical {
 		front.y = (top + bottom) / 2
 		c.vy = front.y
+		inset := 0.0
+		if wheel { // the rim curves towards the hub: keep its top and bottom in the window
+			inset = r * (1 - math.Cos(math.Asin(math.Min(1, avail/2/r))))
+		}
 		switch ring.Position {
 		case "right":
-			front.x = cx1 - a.px(th.Pad) - bw/2
+			front.x = cx1 - a.px(th.Pad) - bw/2 - inset
 			c.vx = cx1 // far items bend towards the edge, like an arcade wheel
 		case "left":
-			front.x = cx0 + a.px(th.Pad) + bw/2
-			c.vx = cx0
+			front.x = cx0 + a.px(th.Pad) + bw/2 + inset
+			c.vx, side = cx0, -1
 		}
 	}
 
@@ -179,14 +196,20 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		sin, cos := math.Sincos(ang)
 		// centre of the front face, the image's x and y directions, and "into the box"
 		var ctr, ex, ey, in v3
-		if vertical {
+		switch {
+		case wheel:
+			// on the rim, turned like a spoke; next items come up from below, so going down the
+			// list turns it clockwise (anticlockwise with the hub on the left)
+			ctr = front.add(v3{side * r * (1 - cos), r * sin, 0})
+			ex, ey, in = v3{cos, -side * sin, 0}, v3{side * sin, cos, 0}, v3{0, 0, 1}
+		case vertical:
 			ctr = front.add(v3{0, r * sin, r * (1 - cos)})
 			ex, ey, in = v3{1, 0, 0}, v3{0, cos, sin}, v3{0, -sin, cos}
-		} else {
+		default:
 			ctr = front.add(v3{r * sin, 0, r * (1 - cos)})
 			ex, ey, in = v3{cos, 0, sin}, v3{0, 1, 0}, v3{-sin, 0, cos}
 		}
-		bright := float32(1 - 0.55*ctr.z/(2*r))
+		bright := float32(1 - 0.55*(1-cos)/2) // darker further round the ring
 		b := a.artFor(g)
 		turning := i == a.sel && a.flipT > 0
 		img, solid := a.coverImg(g), ring.Boxes == "solid" && !isFolder(g) // folders stand as flat icons
@@ -205,7 +228,9 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		case box3d && b.ring != nil:
 			// already drawn in 3D: face the camera, keep its own shape
 			img, solid = b.ring, false
-			ex, ey = v3{1, 0, 0}, v3{0, 1, 0}
+			if !wheel { // on a wheel it stays turned like a spoke
+				ex, ey = v3{1, 0, 0}, v3{0, 1, 0}
+			}
 			s := img.Bounds()
 			w, h = fit(float64(s.Dx()) / float64(s.Dy()))
 		case ring.Art == "logo" || ring.Art == "marquee":
@@ -274,6 +299,9 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			}
 		}
 		it.z = ctr.z
+		if wheel { // all flat on the screen: draw the front one last
+			it.z = 1 - cos
+		}
 		items = append(items, it)
 	}
 	slices.SortFunc(items, func(p, q item) int { return cmp.Compare(q.z, p.z) }) // far first
@@ -293,13 +321,7 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 				if fi == len(it.faces) { // the pre-drawn box's own reflection
 					k = it.overA
 				}
-				m := func(p v3) v3 { return v3{p.x, 2*floor - p.y, p.z} }
-				// the bottom 40% of the face, upside down below the floor, fading out
-				mf := f
-				mf.tl, mf.tr = f.bl, f.br
-				mf.bl, mf.br = m(lerp3(f.bl, f.tl, 0.4)), m(lerp3(f.br, f.tr, 0.4))
-				mf.v0, mf.v1 = f.v1, f.v1-(f.v1-f.v0)*0.4
-				drawQuad(clip, ic, mf, func(v float64) float32 { return float32(refl*(1-v)) * k })
+				drawReflection(clip, ic, f, floor, refl, k)
 			}
 		}
 	}
@@ -315,8 +337,29 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		}
 		hits = append(hits, hitRect{i: it.i, k: it.k, x: x0, y: y0, w: x1 - x0, h: y1 - y0})
 	}
+	if a.ringLabels() { // each sort group's name over its first box, smaller further round the ring
+		for _, h := range hits {
+			if a.groupStart(h.i) {
+				f := &text.GoTextFace{Source: a.font.Source, Size: math.Min(h.w*0.3, a.px(th.FontSize*2.4))}
+				tw, lh := measure(a.keys[h.i], f)
+				x, y := h.x+(h.w-tw)/2, max(h.y-lh-a.px(8), top) // a zoomed-in box pushes it down over its top, not out of view
+				a.drawKeyAt(clip, a.keys[h.i], f, x, y)
+			}
+		}
+	}
 	slices.Reverse(hits) // nearest first, so clicks pick the box on top
 	a.rects = append(a.rects, hits...)
+}
+
+// drawReflection mirrors face f, standing on the floor line, below it: its bottom 40% upside
+// down, fading out from refl·k opacity.
+func drawReflection(dst *ebiten.Image, c cam, f face, floor, refl float64, k float32) {
+	m := func(p v3) v3 { return v3{p.x, 2*floor - p.y, p.z} }
+	mf := f
+	mf.tl, mf.tr = f.bl, f.br
+	mf.bl, mf.br = m(lerp3(f.bl, f.tl, 0.4)), m(lerp3(f.br, f.tr, 0.4))
+	mf.v0, mf.v1 = f.v1, f.v1-(f.v1-f.v0)*0.4
+	drawQuad(dst, c, mf, func(v float64) float32 { return float32(refl*(1-v)) * k })
 }
 
 // solidA is the opacity of the item's own faces: a turning box fades out in the second half

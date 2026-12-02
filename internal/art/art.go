@@ -1,10 +1,11 @@
 // Package art finds and decodes box art (covers and spines) on disk.
 //
-// For a game it looks, case-insensitively, in every art folder for <system>/<game>/cover.<ext>
-// and spine.<ext> (see library.MediaFolder), then for <key>.<ext> (cover) and <key>-spine.<ext>
-// where key is the game id, its name, or the archive/folder name;
-// in the game's own folder it also accepts cover.<ext>, box.<ext> and spine.<ext>.
-// An ES-DE downloaded_media folder works as an art folder too, read in place (see ESDE).
+// For a game it looks, case-insensitively, in every art folder for <system>/covers/<name>.<ext>
+// and <system>/spines/<name>.<ext>, ES-DE's layout (see Kind; an ES-DE downloaded_media folder
+// is an art folder as it is); then, from older versions, for <system>/<game>/cover.<ext> and
+// spine.<ext> (see library.MediaFolder), and <key>.<ext> (cover) and <key>-spine.<ext> where key
+// is the game id, its name, or the archive/folder name; in the game's own folder it also
+// accepts cover.<ext>, box.<ext> and spine.<ext>.
 package art
 
 import (
@@ -13,8 +14,8 @@ import (
 	"image"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -46,7 +47,13 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 		spines[i] = k + "-spine"
 	}
 	for _, d := range artDirs {
-		mine := filepath.Join(d, library.MediaFolder(g)) // <system>/<game>/cover.png, as downloads are kept
+		if cover == "" {
+			cover = Kind(d, g, "cover", exts)
+		}
+		if spine == "" {
+			spine = Kind(d, g, "spine", exts)
+		}
+		mine := filepath.Join(d, library.MediaFolder(g)) // the older layouts, until migrated: <system>/<game>/cover.png
 		if cover == "" {
 			cover = look(mine, []string{"cover"})
 		}
@@ -58,9 +65,6 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 		}
 		if spine == "" {
 			spine = look(d, spines)
-		}
-		if cover == "" {
-			cover = ESDE(d, g, "covers", exts)
 		}
 	}
 	if own != "" {
@@ -74,25 +78,12 @@ func Find(g library.Game, artDirs []string) (cover, spine string) {
 	return cover, spine
 }
 
-// ESDE is g's media in dir when dir is an ES-DE downloaded_media folder, which keeps it as
-// <system>/<kind>/<ROM path in the system folder, without extension>.<ext> (kind: "covers",
-// "videos"…); "" if it has none. ES-DE has no spines.
-func ESDE(dir string, g library.Game, kind string, exts []string) string {
-	if g.Source != library.FromROM {
-		return ""
-	}
-	p := filepath.ToSlash(g.Path)
-	if d := path.Dir(p); path.Base(d) == path.Base(p) { // a folder named like a ROM: ES-DE names it in full
-		p = d
-	} else {
-		p = strings.TrimSuffix(p, path.Ext(p))
-	}
-	i := strings.LastIndex(p, "/"+g.Sys()+"/")
-	if i < 0 {
-		return ""
-	}
-	sub, name := path.Split(p[i+len(g.Sys())+2:])
-	return Lookup(filepath.Join(dir, g.Sys(), kind, filepath.FromSlash(sub)), []string{name}, exts)
+// Kind is g's media of kind ("cover", "video"…) in media or art folder dir, laid out as ES-DE
+// lays out its downloaded_media: <system>/<kind folder>/<MediaName>.<ext> (see
+// library.MediaKinds); "" if it has none.
+func Kind(dir string, g library.Game, kind string, exts []string) string {
+	f := library.MediaFile(dir, g, kind)
+	return Lookup(filepath.Dir(f), []string{filepath.Base(f)}, exts)
 }
 
 // Lookup is the first file in dir named name+ext for names in order and exts, in any case;
@@ -153,7 +144,12 @@ func Decode(path string, maxH int) (image.Image, error) {
 		return nil, err
 	}
 	defer f.Close()
-	img, _, err := image.Decode(f)
+	return DecodeReader(f, maxH)
+}
+
+// DecodeReader is Decode for a picture already open (a theme's, inside the binary).
+func DecodeReader(r io.Reader, maxH int) (image.Image, error) {
+	img, _, err := image.Decode(r)
 	if err != nil {
 		return nil, err
 	}

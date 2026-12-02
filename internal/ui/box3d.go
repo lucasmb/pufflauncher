@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"math"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -39,7 +40,7 @@ const texSpine = 0.06
 // load or generate a back. Caller holds a.mu.
 func (a *app) skinFor(g library.Game, withBack bool) (skin, float64) {
 	b := a.artFor(g)
-	if t := b.tex; t != nil {
+	if t := b.tex; t != nil && texUpright(t.Bounds(), aspect(a.coverImg(g).Bounds())) {
 		tb := t.Bounds()
 		x0, w := float64(tb.Min.X), float64(tb.Dx())
 		s := w * texSpine
@@ -52,6 +53,15 @@ func (a *app) skinFor(g library.Game, withBack bool) (skin, float64) {
 		sk.back = all(a.backImg(g))
 	}
 	return sk, a.th.Shelf.SpineW / a.th.Shelf.BoxW
+}
+
+// texUpright reports whether a box texture tb's front stands the way its cover does (cover
+// is the cover's width/height). ScreenScraper lays a landscape box's wrap (SNES) on its side,
+// faces turned and a flap along the bottom: mapped as upright it puts sideways art on the box.
+// shortcut: such wraps fall back to cover, spine and back; turn and crop them if they're wanted.
+func texUpright(tb image.Rectangle, cover float64) bool {
+	front := float64(tb.Dx()) * (1 - texSpine) / 2 / float64(max(tb.Dy(), 1))
+	return front < 1 == (cover < 1)
 }
 
 // solidFaces are the visible faces of a box seen from eye, nearest last: ctr is the middle

@@ -3,3 +3,6 @@
 name = "List"
 layout = "list"
 font_size = 18
+
+[background]
+game_art = []      # no fan art behind the games

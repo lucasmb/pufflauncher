@@ -1,93 +1,69 @@
-# Pufftheme: a quiet, warm "gallery" look. Controllers hang in a row on the systems page
-# under a soft light, with the maker, year, game count and a short history underneath.
-# Games turn on a carousel of boxes with their info on the right.
-# Palette after Atelier for ES-DE's "Noir" scheme (github.com/gerrykeys/atelier-es-de, MIT).
+# Pufftheme: an endless ring of boxes in perspective over a mirror floor, the selected game's
+# fan art behind it. ←/→ (or the wheel) turn it, and it wraps around, so the last game sits
+# next to the first. With 3D box art turned on in settings (Scrapers → "3D box"), the ring shows
+# ScreenScraper's rendered 3D boxes; games without one show their flat cover, turned with the ring.
+# Under the ring, the selected game's logo (Scrapers → "Logo"; its name until one is downloaded).
+# The systems page turns the same ring of system logos (built in; Download missing media fetches others;
+# a system without one shows its controller), with a short history underneath.
 #
 # Folder layout (every path below is relative to this folder):
 #   fonts/                 Google Sans Flex (SIL OFL 1.1, see fonts/OFL.txt)
-#   backgrounds/           the window background
-#   images/controllers/    one PNG per system folder name (snes.png, psx.png…), from ScreenScraper
-#   bezels/                16:9 bezel per system, from ScreenScraper (not drawn by pufflauncher yet)
+#   backgrounds/           the window background, behind games without fan art
+#   _bezels/               16:9 bezel per system, from ScreenScraper (not drawn yet; _ keeps them out of the binary)
 name = "Pufftheme"
 layout = "carousel"
 font = "fonts/GoogleSansFlex.ttf"
 font_size = 17
 small_size = 13
 caption_size = 24
+caption = "logo"
 padding = 28
 
-[colors]
-background = "#100f0e"
-panel = "#181716e6"
-tile = "#181716"
-tile_selected = "#2e2b28"
-text = "#efe9df"
-text_dim = "#8e877c"
-accent = "#c9ab79"
-wall_top = "#181716"
-wall_bottom = "#100f0e"
-count = "#7f786e"
-
+# Behind the ring: the selected game's fan art (or screenshot), cross-fading as you turn it,
+# over the theme's own picture. Turn on "Fan art" / "Screenshot" in settings (What to download).
 [background]
 image = "backgrounds/ambient.jpg"
 fit = "cover"
+game_art = ["fanart", "screenshot"]
+dim = 0.72
 
 [effects]
-vignette = 0.35
+vignette = 0.55
 
 # ---- systems page ----------------------------------------------------------
 [systems]
-layout = "strip"
+layout = "carousel"      # the library's ring: [carousel] spacing and reflection
 show = ["image", "label", "maker", "year", "count", "description"]
-image = "images/controllers/{system}.png"
-logo = true              # the system's logo from ScreenScraper (Download missing media fetches it), else its controller
-item_width = 520
-item_height = 440
+image = "controllers/{system}.png"   # the built-in controller pictures
+logo = true              # the system's logo (built in, or downloaded), else its controller
+item_width = 440         # each logo fits this box
+item_height = 260
 gap = 10
 cards = false
 
 # ---- library ---------------------------------------------------------------
 [shelf]
-box_width = 170
+box_width = 170   # flat covers are drawn at this size; 3D boxes keep their own shape inside box_height × box_height (landscape ones are box_height wide)
 box_height = 240
 
 [carousel]
-spacing = 20
-radius = 640
-reflection = 0.18
-art = "box3d"
-boxes = "solid"
-
-[box]
-zoom = 1.08
-launch = "zoom"
-launch_time = 0.9
-
-[count]
-format = "{shown} of {total}"
-position = "caption"
+spacing = 22        # degrees between boxes: smaller packs more of them on the ring
+radius = 600        # bigger is a flatter, wider ring
+reflection = 0.3    # 0 turns the mirror floor off
+art = "box3d"       # box3d, cover, logo or marquee
+boxes = "solid"     # solid: covers are 3D boxes with the spine on the side; flat: cards
 
 # ---- item (the info pane; F1 / R2 opens it full screen) ---------------------
 [pane]
-position = "right"
-size = 0.33              # a third of the window
-sections = ["system", "art", "title", "details", "description"]
-title_size = 26
-text_size = 15
-system_logo = true       # the system's logo from ScreenScraper (Download missing media fetches it), else its controller
-shadow = 0.8             # full height, edge to edge (fill, the default); the shadow lifts it off the wall
-
-[pane.art]               # the game's picture and video
-height = 0.42
-radius = 4
-border = 1
-border_color = "#c9ab7940"
-background = "#0c0b0a"
+position = "right"   # video, mix image or cover on top, then the info
+size = 0.33          # a third of the window
+sections = ["system", "art", "title", "details", "media", "description"]
+system_logo = true   # the system's logo (built in, or downloaded), else its controller
 
 # ---- window shapes ---------------------------------------------------------
 [aspect."4:3".systems]
-item_width = 400
-item_height = 360
+item_width = 300
+item_height = 180
 
 [aspect."4:3".pane]
 position = "bottom"
@@ -97,7 +73,7 @@ sections = ["title", "details", "description"]
 [aspect."1:1".systems]
 layout = "grid"
 item_width = 220
-item_height = 220
+item_height = 260
 gap = 20
 cards = true
 show = ["image", "label", "count"]

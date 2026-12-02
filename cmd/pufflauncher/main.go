@@ -7,7 +7,8 @@
 //	pufflauncher list           list games
 //	pufflauncher scrape [-system NAME] [provider]  download missing box art, manuals, videos and info
 //	pufflauncher pack <src>...  convert game folders/archives to .sqsh images
-//	pufflauncher tidy-media [-n] [DIR]  move media saved the old flat way into <system>/<game>/ folders
+//	pufflauncher migrate-media [-n] [DIR]  move media of older versions into <system>/<kind>/ folders (docs/MEDIA.md)
+//	pufflauncher import-esde [-n] [-link|-copy] <ES-DE dir>  take ES-DE's game info (and media) into the media folder
 //	pufflauncher run [-extract] <id>
 //	pufflauncher version      print the version
 //	pufflauncher -dev localhost:6060  developer mode: debug log on stderr too, a frame, CPU
@@ -63,7 +64,7 @@ func run(args []string) error {
 	extract := fl.Bool("extract", false, "run: extract archives instead of mounting them")
 	dev := fl.String("dev", "", "developer mode: debug log also on stderr, a frame/CPU/memory overlay and pprof on this address (localhost:6060)")
 	fl.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [-dev localhost:6060] [add <dir>... | scan | list | scrape [-system NAME] [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | tidy-media [-n] [DIR] | version]")
+		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [-dev localhost:6060] [add <dir>... | scan | list | scrape [-system NAME] [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | migrate-media [-n] [DIR] | import-esde [-n] [-link|-copy] <ES-DE dir> | version]")
 		fmt.Fprintln(os.Stderr, "config:", conf)
 	}
 	fl.Parse(args)
@@ -180,18 +181,32 @@ func run(args []string) error {
 			})
 		fmt.Printf("found media for %d games, saved in %s\n", found, scrape.Dir(cfg, cache))
 		return nil
-	case "tidy-media":
-		tf := flag.NewFlagSet("tidy-media", flag.ExitOnError)
+	case "migrate-media", "tidy-media": // tidy-media: its old name
+		tf := flag.NewFlagSet("migrate-media", flag.ExitOnError)
 		dry := tf.Bool("n", false, "only say what would move")
 		tf.Parse(rest)
 		dir := cmp.Or(tf.Arg(0), scrape.Dir(cfg, cache))
-		r, err := scrape.Tidy(dir, lib.Games, *dry)
+		r, err := scrape.Migrate(dir, lib.Games, *dry)
 		verb := "moved"
 		if *dry {
 			verb = "would move"
 		}
-		fmt.Printf("%s: %s %d files into game folders (%d also copied for another version), %d already there, %d left as they were\n",
-			dir, verb, r.Moved, r.Copied, r.Conflicts, r.LeftFlat)
+		fmt.Printf("%s: %s %d files into <system>/<kind>/ folders, plus %d more for other versions (%d MB copied; hard links take none); %d left: already there\n",
+			dir, verb, r.Moved, r.Shared, r.Bytes>>20, r.Kept)
+		return err
+	case "import-esde":
+		ef := flag.NewFlagSet("import-esde", flag.ExitOnError)
+		dry := ef.Bool("n", false, "only say what would be done")
+		link := ef.Bool("link", false, "also bring ES-DE's media as symbolic links (Linux, macOS)")
+		cp := ef.Bool("copy", false, "also bring ES-DE's media as hard links where possible, else copies")
+		ef.Parse(rest)
+		if ef.NArg() != 1 || *link && *cp {
+			return fmt.Errorf("usage: pufflauncher import-esde [-n] [-link|-copy] <ES-DE folder, e.g. ~/ES-DE>")
+		}
+		mode := map[bool]string{true: "link"}[*link] + map[bool]string{true: "copy"}[*cp]
+		dir := scrape.Dir(cfg, cache)
+		r, err := scrape.ImportESDE(ef.Arg(0), dir, lib.Games, mode, *dry)
+		fmt.Printf("%s: info for %d games, %d media files (%s), %d left: already there\n", dir, r.Info, r.Media, cmp.Or(mode, "none asked"), r.Kept)
 		return err
 	case "pack":
 		return packCmd(rest)
@@ -219,7 +234,7 @@ func run(args []string) error {
 		if g == nil {
 			return fmt.Errorf("unknown game %q", rf.Arg(0))
 		}
-		o, err := library.Opts(cfg, g.Sys())
+		o, err := library.Opts(cfg, g.Sys(), g.ID)
 		if err != nil {
 			return err
 		}

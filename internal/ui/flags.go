@@ -10,6 +10,8 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
+
+	"github.com/lucasmb/pufflauncher/internal/library"
 )
 
 var (
@@ -55,6 +57,12 @@ func regions(name string) []string {
 		}
 	}
 	return out
+}
+
+// japanese reports whether g is a Japanese release, from its name's tags or a Japan folder:
+// its box may be portrait where the rest of the world's is landscape (Super Famicom, N64).
+func japanese(g library.Game) bool {
+	return slices.Equal(regions(g.Name), []string{"jp"}) || strings.EqualFold(g.Group, "japan")
 }
 
 // drawFlag draws flag region (see regions) stretched over the w×h rect at (x, y), outlined.

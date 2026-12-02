@@ -72,5 +72,5 @@ subfolder they are in.
 | DOS (PC) | `dos/` | a folder with a `.bat` or `.conf` (DOSBox config) right in it; or a `.zip` / `.dosz` file. A folder holding several game folders (a game pack) is looked into, one level deep | dosbox_pure, dosbox_core, dosbox_svn |
 | ScummVM | `scummvm/` | a folder with a `.scummvm` (or `.svm`) file in it whose text is the game id, as ES-DE recommends; a `.sqsh` image; any folder `scummvm --detect` recognizes; and every game already added in ScummVM itself (`scummvm.ini`) | scummvm |
 
-Each system plays with its standalone program (DOSBox, ScummVM, …) or a RetroArch core, picked under
-**Settings → Emulators**.
+Each system plays with its standalone program (DOSBox, ScummVM, …), a RetroArch core, or a known emulator app
+(Dolphin, PCSX2, Flycast, PPSSPP, Eden, Ryujinx, Vita3K…, see the README), picked under **Settings → Emulators**.

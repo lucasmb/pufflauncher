@@ -32,8 +32,9 @@ func TestUserTheme(t *testing.T) {
 	if th.Accent != (Color{0xff, 0, 0, 0xff}) || th.Layout != Fronts || th.TileW != 200 {
 		t.Fatalf("got %+v", th)
 	}
-	if th.Asset(th.Shelf.Background) != filepath.Join(d, "mine", "wall.png") {
-		t.Fatalf("asset path %q", th.Asset(th.Shelf.Background))
+	os.WriteFile(filepath.Join(d, "mine", "wall.png"), []byte("w"), 0o644)
+	if b, err := th.ReadFile(th.Shelf.Background); string(b) != "w" {
+		t.Fatalf("asset %q %v", b, err)
 	}
 	if th.Back.Image != "wall.png" || th.Back.Fit != "cover" { // old [shelf] background still works
 		t.Fatalf("background: %+v", th.Back)
@@ -114,8 +115,9 @@ item_width = 100
 	if th.Systems.Layout != "grid" || th.Systems.Info["snes"].Description != "16 bits" || !th.Varies {
 		t.Fatalf("systems: %+v varies %v", th.Systems, th.Varies)
 	}
-	if got := th.Asset(th.Shelf.Plank); got != filepath.Join(d, "lib", "plank.png") {
-		t.Fatalf("library asset %q", got)
+	os.WriteFile(filepath.Join(d, "lib", "plank.png"), []byte("p"), 0o644)
+	if b, err := th.ReadFile(th.Shelf.Plank); string(b) != "p" {
+		t.Fatalf("library asset %q %v", b, err)
 	}
 	if th, err := Load("main", []string{d}, "4:3"); err != nil || th.Systems.Layout != "list" || th.Systems.ItemW != 100 || th.Systems.ItemH != 200 {
 		t.Fatalf("4:3 override: %+v %v", th.Systems, err)
@@ -139,24 +141,65 @@ func TestNearest(t *testing.T) {
 	}
 }
 
-// The example user theme in themes/ loads at every window shape, and its files exist.
-func TestRepoThemes(t *testing.T) {
+// Pufftheme, Puffshelf and Puff Banner load at every window shape, and their files are read from the binary.
+func TestFileThemes(t *testing.T) {
 	for _, asp := range Aspects {
-		th, err := Load("pufftheme", []string{"../../themes"}, asp)
+		th, err := Load("pufftheme", nil, asp)
 		if err != nil {
 			t.Fatalf("%s: %v", asp, err)
 		}
-		sh, err := Load("puffshelf", []string{"../../themes"}, asp)
+		sh, err := Load("puffshelf", nil, asp)
 		if err != nil || sh.Layout != Spines || len(sh.Shelf.Decor) != 4 {
 			t.Fatalf("puffshelf %s: %v", asp, err)
 		}
-		if _, err := os.Stat(sh.Asset(sh.Shelf.Decor[0])); err != nil {
-			t.Fatal(err)
+		if b, err := sh.ReadFile(sh.Shelf.Decor[0]); len(b) == 0 {
+			t.Fatalf("puffshelf decor: %v", err)
+		}
+		// Puff Banner: Pufftheme's files, its band on top but none on a square window
+		pb, err := Load("puffbanner", nil, asp)
+		want := map[bool]string{true: PaneNone, false: PaneTop}[asp == "1:1"]
+		if b, _ := pb.ReadFile(pb.Font); err != nil || pb.Pane.Position != want || len(pb.Pane.Columns) != 3 || len(b) == 0 {
+			t.Fatalf("puffbanner %s: %v, pane %q", asp, err, pb.Pane.Position)
 		}
 		for _, p := range []string{th.Font, th.Back.Image, strings.ReplaceAll(th.Systems.Image, "{system}", "snes")} {
-			if _, err := os.Stat(th.Asset(p)); err != nil {
-				t.Fatalf("%s: %v", asp, err)
+			if b, err := th.ReadFile(p); len(b) == 0 {
+				t.Fatalf("%s %s: %v", asp, p, err)
 			}
 		}
+		if _, err := th.ReadFile("_bezels/snes.png"); err == nil {
+			t.Fatal("bezels are not drawn yet, so they must stay out of the binary")
+		}
+	}
+}
+
+// Lists and shelves show no game's art behind them; the rings do.
+func TestGameArt(t *testing.T) {
+	for name, n := range map[string]int{"list": 0, "showcase": 0, "retro-shelf": 0, "puffshelf": 0, "default": 2, "pufftheme": 2, "arcade-wheel": 2} {
+		if th, err := Load(name, nil, ""); err != nil || len(th.Back.GameArt) != n {
+			t.Errorf("%s: %v %v", name, th.Back.GameArt, err)
+		}
+	}
+}
+
+// Every theme reads the shared system pictures, and its own folder's file wins over them.
+func TestSharedSystemImages(t *testing.T) {
+	for _, name := range []string{"default", "pufftheme"} {
+		th, err := Load(name, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{"logos/snes.png", "controllers/snes.png", "machines/snes.png", strings.ReplaceAll(th.Systems.Image, "{system}", "psx")} {
+			if _, err := th.ReadFile(p); err != nil {
+				t.Fatalf("%s: %s: %v", name, p, err)
+			}
+		}
+	}
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "mine", "logos"), 0o755)
+	os.WriteFile(filepath.Join(dir, "mine", "theme.toml"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "mine", "logos", "snes.png"), []byte("own"), 0o644)
+	th, err := Load("mine", []string{dir}, "")
+	if b, _ := th.ReadFile("logos/snes.png"); err != nil || string(b) != "own" {
+		t.Fatalf("theme's own logo: %q %v", b, err)
 	}
 }

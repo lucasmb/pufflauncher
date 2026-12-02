@@ -17,14 +17,10 @@ zoom = 1.1         # the selected box stands out
 launch = "zoom"
 
 [pane]
-position = "right"   # a third of the window, as in Retro Shelf
+position = "right"   # 45% of the window, as in Retro Shelf
 sections = ["system", "art", "title", "details", "description"]
 system_logo = true       # the system's logo from ScreenScraper on top, once downloaded
 shadow = 0.8             # full height against the window's edge, casting a shadow on the shelves
-
-[pane.art]
-radius = 6
-background = "#15100d"
 
 [systems]
 logo = true              # systems page: the system's logo from ScreenScraper, once downloaded

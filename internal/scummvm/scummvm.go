@@ -4,6 +4,7 @@ package scummvm
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -146,8 +147,16 @@ func Detect(bin, dir string, recursive bool) ([]Match, error) {
 	if recursive {
 		args = append(args, "--recursive")
 	}
-	// scummvm exits non-zero when nothing is found, so only the output matters.
-	out, _ := exec.Command(bin, args...).Output()
+	// scummvm exits non-zero when nothing is found, so only the output matters, unless it
+	// could not run at all (127: missing binary or shared library, e.g. after a system update).
+	out, err := exec.Command(bin, args...).Output()
+	var ee *exec.ExitError
+	if err != nil && (!errors.As(err, &ee) || ee.ExitCode() == 127) {
+		if ee != nil && len(ee.Stderr) > 0 {
+			err = fmt.Errorf("%s", strings.TrimSpace(string(ee.Stderr)))
+		}
+		return nil, fmt.Errorf("scummvm failed to run: %w", err)
+	}
 	return Best(parseDetect(string(out), dir)), nil
 }
 

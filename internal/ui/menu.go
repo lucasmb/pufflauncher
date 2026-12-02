@@ -56,6 +56,7 @@ type menu struct {
 	confirm     string              // label of the row waiting for a second Enter; "" = none
 	game        *library.Game       // the game selected when the menu opened; nil = none (or a folder)
 	cores       map[string][]string // installed RetroArch cores per system, see coresOf
+	apps        map[string][]string // installed standalone emulators per system, see appsOf
 	capture     string              // action waiting for its new key or button; "" = none
 }
 
@@ -79,6 +80,7 @@ func (a *app) menuRows() []row {
 		}
 		return append(rows,
 			row{label: "", header: true},
+			row{label: "Rescan all systems", ok: func() { a.closeMenu(); a.rescan("") }, hint: "Enter: find added and removed games · downloads nothing"},
 			row{label: "Close", ok: a.closeMenu, hint: "Enter: save settings and close (also Esc / Tab)"},
 			row{label: "Quit pufflauncher", ok: func() { a.closeMenu(); a.quit = true }},
 			row{label: "pufflauncher " + Version, header: true})
@@ -158,7 +160,7 @@ func (a *app) menuPages() []page {
 			c.Mute = !c.Mute
 			a.stopPreview() // restarts with or without its sound
 		}},
-		{label: "Window icon (PNG/JPG)", value: cmp.Or(c.Icon, "default"), edit: &c.Icon,
+		{label: "Window icon (PNG/JPG)", value: cmp.Or(c.Icon, "pufflauncher"), edit: &c.Icon,
 			hint: "Enter: type an image path (empty = default icon)", commit: func(s string) error {
 				old := c.Icon
 				c.Icon = s
@@ -275,6 +277,8 @@ func (a *app) menuPages() []page {
 			hint: "Enter: look up only what is still missing · never re-downloads · does not rescan"},
 		{label: again, value: map[bool]string{true: "Enter again to start"}[m.confirm == again], ok: confirmed(again, func() { a.scrapeArt(sys, nil, true) }),
 			hint: "Enter twice: look every game up again and replace its downloaded media (your own art folders stay) · uses your daily quota"},
+		{label: "Download missing system logos", ok: func() { a.closeMenu(); a.scrapeSystems(sys) },
+			hint: "Enter: get ScreenScraper's logos for the systems page, without looking up any game (media downloads get them too)"},
 	}
 	if g := m.game; g != nil {
 		one := "Download all media again for " + g.Name
@@ -285,38 +289,53 @@ func (a *app) menuPages() []page {
 	pages = append(pages, page{"Media and scanning", append(rows,
 		row{label: "Games (on disk)", header: true},
 		row{label: "Rescan " + cmp.Or(label(sys), "all systems"), ok: func() { a.closeMenu(); a.rescan(sys) },
-			hint: "Enter: find added and removed games of the system picked above (F5 rescans all) · downloads nothing"})})
+			hint: "Enter: find added and removed games of the system picked above · downloads nothing"})})
 	return pages
 }
 
-// emulatorRows is the Emulators page: for each system on the systems page, what plays it
+// emulatorRows is the Emulators page: the selected game's own emulator, then for each system on the systems page, what plays it
 // (auto, its standalone program, or an installed RetroArch core) and that program's path.
 func (a *app) emulatorRows() []row {
 	c := a.cfg
-	host := library.CoreRunner != "" // the host starts RetroArch: no paths or standalone programs to set
+	host := library.CoreRunner != ""       // the host starts RetroArch: no paths or standalone programs to set
+	options := func(sys string) []string { // what can play sys; "" first
+		opts := []string{""}
+		if !host {
+			opts = append(opts, library.Standalone)
+		}
+		for _, p := range a.coresOf(sys) {
+			opts = append(opts, coreName(p))
+		}
+		return append(opts, a.appsOf(sys)...)
+	}
 	var rows []row
+	if g := a.menu.game; g != nil {
+		sys, own := g.Sys(), c.GameEmulators[g.ID]
+		name := "same as all " + label(sys) + " games"
+		if own != "" {
+			name = emulatorName(own, sys, a.coresOf(sys), a.appsOf(sys), c.Programs[sys] != "")
+		}
+		rows = append(rows, row{label: a.title(*g), header: true},
+			row{label: "Run this game with", value: "‹ " + name + " ›", hint: strings.Replace(emulatorHint(host), "auto", "same as all games", 1) + " · only this game",
+				step: func(d int) {
+					if v := cycle(options(sys), own, d); v != "" {
+						c.GameEmulators[g.ID] = v
+					} else {
+						delete(c.GameEmulators, g.ID)
+					}
+				}})
+	}
 	if !host {
 		rows = append(rows, row{label: "RetroArch", header: true},
 			row{label: "RetroArch path", value: cmp.Or(c.RetroArch, "auto"), edit: &c.RetroArch, commit: fileCheck(&c.RetroArch)})
 	}
 	for _, sys := range a.present {
-		cores := a.coresOf(sys)
-		opts := []string{"", library.Standalone}
-		if host {
-			opts = opts[:1]
-		}
-		for _, p := range cores {
-			opts = append(opts, coreName(p))
-		}
-		if host && library.HostApps != nil {
-			opts = append(opts, library.HostApps(sys)...)
-		}
-		cur := c.Emulators[sys]
+		cores, apps, cur := a.coresOf(sys), a.appsOf(sys), c.Emulators[sys]
 		rows = append(rows,
 			row{label: label(sys), header: true},
-			row{label: "Run all games with", value: "‹ " + emulatorName(cur, sys, cores) + " ›",
+			row{label: "Run all games with", value: "‹ " + emulatorName(cur, sys, cores, apps, c.Programs[sys] != "") + " ›",
 				hint: emulatorHint(host) + " · applies to every " + label(sys) + " game",
-				step: func(d int) { c.Emulators[sys] = cycle(opts, cur, d) }})
+				step: func(d int) { c.Emulators[sys] = cycle(options(sys), cur, d) }})
 		if host {
 			continue
 		}
@@ -360,21 +379,46 @@ func (a *app) coresOf(sys string) []string {
 	return cs
 }
 
-// emulatorName shows an `emulators` value: what auto resolves to, standalone, or a core.
-func emulatorName(v, sys string, cores []string) string {
+// emulatorName shows an `emulators` value: what auto resolves to, standalone, an installed
+// emulator app (apps), or a core. prog: the system's standalone program is set.
+func emulatorName(v, sys string, cores, apps []string, prog bool) string {
+	desktop := library.CoreRunner == ""
 	switch {
 	case v == library.Standalone:
 		return "standalone program"
-	case library.HostApps != nil && slices.Contains(library.HostApps(sys), v):
+	case slices.Contains(apps, v) || desktop && slices.ContainsFunc(library.Apps[sys], func(a library.App) bool { return a.Name == v }):
 		return v + " (app)"
 	case v != "":
 		return coreName(v) + " (RetroArch)"
-	case library.CoreRunner == "" && (sys == library.ScummVM || sys == library.DOS):
+	case desktop && (sys == library.ScummVM || sys == library.DOS):
 		return "auto: standalone program"
+	case !desktop && len(apps) > 0 && len(library.Apps[sys]) > 0: // as library.Opts on a host
+		return "auto: " + apps[0] + " (app)"
 	case len(cores) > 0:
 		return "auto: " + coreName(cores[0]) + " (RetroArch)"
+	case desktop && prog:
+		return "auto: standalone program"
+	case len(apps) > 0:
+		return "auto: " + apps[0] + " (app)"
 	}
-	return "auto: no core installed"
+	return "auto: nothing installed"
+}
+
+// appsOf lists the emulator apps installed for sys (the host's, on Android), looked up once per menu opening.
+func (a *app) appsOf(sys string) []string {
+	if a.menu.apps == nil {
+		a.menu.apps = map[string][]string{}
+	}
+	as, ok := a.menu.apps[sys]
+	if !ok {
+		if library.CoreRunner == "" {
+			as = library.InstalledApps(sys)
+		} else if library.HostApps != nil {
+			as = library.HostApps(sys)
+		}
+		a.menu.apps[sys] = as
+	}
+	return as
 }
 
 func (a *app) dirRows(title string, list *[]string, games bool) []row {
@@ -514,7 +558,7 @@ func (a *app) controlRows() []row {
 	m, c := &a.menu, a.cfg
 	rows := []row{{label: "Keyboard and gamepad", header: true}}
 	for _, act := range actions {
-		v := strings.Join(binds[act.name].names(), "  ·  ")
+		v := strings.Join(append(binds[act.name].shownKeys(), binds[act.name].shownPad()...), "  ·  ")
 		if m.capture == act.name {
 			v = "press a key or gamepad button…"
 		}
@@ -815,7 +859,7 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 	} else if rows[m.sel].isDir && !m.editing {
 		hint = "Enter: browse for a folder   E: type the path   Esc/Tab: save & close"
 	}
-	if m.editing {
+	if hint = legend(hint); m.editing {
 		hint = "Type, then Enter to save · Esc to cancel"
 		if m.editRow.isDir {
 			hint += " · Tab completes the path"
@@ -832,5 +876,5 @@ func emulatorHint(host bool) string {
 	if host {
 		return "←→: auto, a RetroArch core, or an installed emulator app"
 	}
-	return "←→: auto, the standalone program below, or an installed RetroArch core"
+	return "←→: auto, the standalone program below, an installed RetroArch core or emulator app"
 }

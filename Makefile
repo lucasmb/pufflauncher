@@ -20,12 +20,12 @@ SRC  ?=
 COMP ?= zstd
 OUT  ?=
 
-# Windows .exe icon: make cross ICON=path/to/icon.png (256x256 PNG works best).
-# The window icon at runtime is the `icon` setting in config.toml instead.
-ICON ?=
+# Windows .exe icon: the app's own, or make cross ICON=path/to/icon.png (256x256 PNG works best).
+# The window icon at runtime is the same picture (built in), unless config.toml's `icon` names another.
+ICON ?= internal/ui/icon.png
 WINRES := github.com/tc-hib/go-winres@v0.3.3
 
-.PHONY: help build run dev profile test race vet fmt fmt-check check cross clean pack scrape bump next-version
+.PHONY: help build run dev profile test race vet fmt fmt-check check cross appimage clean pack scrape bump next-version
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -70,6 +70,24 @@ cross: ## build release binaries into dist/ [ICON=icon.png for the .exe icon]
 	rm -f $(PKG)/rsrc_windows_*.syso
 	GOOS=darwin  GOARCH=arm64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/pufflauncher-macos-arm64 $(PKG)
 	GOOS=darwin  GOARCH=amd64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/pufflauncher-macos-amd64 $(PKG)
+
+# A Linux binary has no icon of its own, and docks and menus take theirs from a desktop entry
+# (matched by the window's X11 class, its title): the AppImage carries the icon and that entry. appimagetool comes from PATH, else is downloaded into dist/ once.
+APPDIR       := $(DIST)/AppDir
+APPIMAGE     := $(DIST)/pufflauncher-linux-x86_64.AppImage
+APPIMAGETOOL ?= $(or $(shell command -v appimagetool 2>/dev/null),$(DIST)/appimagetool)
+
+appimage: ## build dist/pufflauncher-linux-x86_64.AppImage, with the app icon and a menu entry
+	rm -rf $(APPDIR) && mkdir -p $(APPDIR)/usr/bin $(APPDIR)/usr/share/icons/hicolor/256x256/apps
+	go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(APPDIR)/usr/bin/pufflauncher $(PKG)
+	cp internal/ui/icon.png $(APPDIR)/pufflauncher.png
+	cp internal/ui/icon.png $(APPDIR)/usr/share/icons/hicolor/256x256/apps/pufflauncher.png
+	ln -s pufflauncher.png $(APPDIR)/.DirIcon
+	ln -s usr/bin/pufflauncher $(APPDIR)/AppRun
+	printf '[Desktop Entry]\nType=Application\nName=pufflauncher\nComment=Shelves of your ScummVM, DOS and console games\nExec=pufflauncher\nIcon=pufflauncher\nCategories=Game;\nTerminal=false\nStartupWMClass=pufflauncher\n' > $(APPDIR)/pufflauncher.desktop
+	test -x $(APPIMAGETOOL) || { curl -fL -o $(DIST)/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage && chmod +x $(DIST)/appimagetool; }
+	ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 $(APPIMAGETOOL) --no-appstream $(APPDIR) $(APPIMAGE)
+	@ls -lh $(APPIMAGE)
 
 pack: ## convert games to .sqsh: make pack SRC="folder/ game.zip" [COMP=xz] [OUT=dir]
 	@test -n "$(SRC)" || { echo 'usage: make pack SRC="path/to/folder path/to/game.zip" [COMP=zstd|xz|gzip] [OUT=dir]'; exit 2; }

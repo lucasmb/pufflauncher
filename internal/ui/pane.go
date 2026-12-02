@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"bytes"
 	"cmp"
+	_ "embed"
 	"errors"
 	"fmt"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
@@ -42,19 +44,25 @@ func (a *app) infoFor(g library.Game) *gameInfo {
 }
 
 // loadInfo reads g's info from the download folder dir, and finds its manual and video there
-// or in an art folder (an ES-DE media folder has them too).
+// or in an art folder. An ES-DE downloaded_media folder among them gives the info ES-DE
+// scraped when there is none of ours.
 func loadInfo(dir string, artDirs []string, g library.Game) *gameInfo {
 	gi := &gameInfo{info: scrape.LoadInfo(dir, g)}
 	for _, d := range artDirs {
 		gi.manual = cmp.Or(gi.manual, scrape.Media(d, g, "manual"))
 		gi.video = cmp.Or(gi.video, scrape.Media(d, g, "video"))
+		if in, ok := scrape.GamelistInfo(d, g); ok { // an ES-DE folder: its gamelist.xml fills what ours lacks
+			i := &gi.info
+			i.Name, i.Description, i.Year, i.Developer = cmp.Or(i.Name, in.Name), cmp.Or(i.Description, in.Description), cmp.Or(i.Year, in.Year), cmp.Or(i.Developer, in.Developer)
+			i.Publisher, i.Genre, i.Players, i.Score = cmp.Or(i.Publisher, in.Publisher), cmp.Or(i.Genre, in.Genre), cmp.Or(i.Players, in.Players), cmp.Or(i.Score, in.Score)
+		}
 	}
 	return gi
 }
 
 // loadInfos reads, in the background, the info of the open system's games that isn't loaded
-// yet, then sorts again: sorting by year, rating or genre needs every game's, and reading
-// them all over a network share would stall the window. Caller holds a.mu.
+// yet, for their scraped titles, then sorts again when the sort needs it (year, rating or
+// genre): reading them all over a network share would stall the window. Caller holds a.mu.
 func (a *app) loadInfos() {
 	var todo []library.Game
 	for _, g := range a.lib.Games {
@@ -66,7 +74,9 @@ func (a *app) loadInfos() {
 		return
 	}
 	a.infoLoading = true
-	a.status = fmt.Sprintf("Reading info of %d games to sort them…", len(todo))
+	if needsInfo(a.sort) {
+		a.status = fmt.Sprintf("Reading info of %d games to sort them…", len(todo))
+	}
 	dir, dirs := a.mediaDir(), a.artDirs()
 	go func() {
 		got := map[string]*gameInfo{}
@@ -76,11 +86,15 @@ func (a *app) loadInfos() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.infoLoading = false
+		if a.infos == nil {
+			a.infos = map[string]*gameInfo{}
+		}
 		for id, gi := range got {
 			if a.infos[id] == nil {
 				a.infos[id] = gi
 			}
 		}
+		defer a.loadInfos() // another system opened meanwhile: its games' next
 		if needsInfo(a.sort) {
 			a.reorder()
 			a.status = "Sorted by " + sortNames[a.sort]
@@ -106,13 +120,13 @@ func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 	p, pad := a.th.Pane, a.px(a.th.Pad)
 	size := a.px(p.Size)
 	if p.Size <= 1 { // a share of the window
-		if size = p.Size * float64(a.w); p.Position == theme.PaneBottom {
+		if size = p.Size * float64(a.w); p.Position == theme.PaneBottom || p.Position == theme.PaneTop {
 			size = p.Size * float64(a.h)
 		}
 	}
 	switch p.Position {
 	case theme.PaneRight, theme.PaneLeft:
-		if float64(a.w) < size*2.5 {
+		if p.Size > 1 && float64(a.w) < size*2.5 || float64(a.w)-size < a.px(360) { // too narrow for games beside it
 			return 0, 0, 0, 0, false
 		}
 		if p.Fill { // edge to edge, top to bottom
@@ -134,8 +148,22 @@ func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 			return 0, a.statusTop() - size, float64(a.w), size, true // above the status line, which keeps the key help
 		}
 		return pad, a.statusTop() - size, float64(a.w) - 2*pad, size, true
+	case theme.PaneTop:
+		if a.statusTop() < size*2 {
+			return 0, 0, 0, 0, false
+		}
+		if p.Fill {
+			return 0, 0, float64(a.w), size, true
+		}
+		return pad, pad, float64(a.w) - 2*pad, size, true
 	}
 	return 0, 0, 0, 0, false
+}
+
+// inRect reports whether point x, y is inside r (x, y, w, h).
+func inRect(r [4]float64, x, y int) bool {
+	fx, fy := float64(x), float64(y)
+	return fx >= r[0] && fx < r[0]+r[2] && fy >= r[1] && fy < r[1]+r[3]
 }
 
 // inPane reports whether window point x, y is on the info pane.
@@ -149,7 +177,7 @@ func (a *app) inPane(x, y int) bool {
 func (a *app) content() (x0, x1 float64) {
 	x, _, w, _, ok := a.sidePane()
 	switch {
-	case !ok || a.th.Pane.Position == theme.PaneBottom:
+	case !ok || a.th.Pane.Position == theme.PaneBottom || a.th.Pane.Position == theme.PaneTop:
 		return 0, float64(a.w)
 	case a.th.Pane.Position == theme.PaneLeft:
 		return x + w, float64(a.w)
@@ -166,6 +194,8 @@ func (a *app) edgeShadow(dst *ebiten.Image, x, y, w, h, k float64) {
 		c := dim(black, uint8(110*k*math.Pow(1-float64(i)/bands, 2)))
 		d := float64(i) * step
 		switch {
+		case a.th.Pane.Position == theme.PaneTop: // the shadow falls below it
+			vector.FillRect(dst, float32(x), float32(y+h+d), float32(w), float32(step), c, false)
 		case y > 0: // a bottom pane: the shadow rises above it
 			vector.FillRect(dst, float32(x), float32(y-d-step), float32(w), float32(step), c, false)
 		case x > 0: // right: the shadow falls to its left
@@ -178,7 +208,7 @@ func (a *app) edgeShadow(dst *ebiten.Image, x, y, w, h, k float64) {
 
 // drawPane shows the selected game's info, laid out by the theme's pane sections.
 func (a *app) drawPane(dst *ebiten.Image) {
-	a.paneMax = 0 // until a description that doesn't fit is drawn
+	a.paneMax, a.paneAuto, a.artRect = 0, 0, [4]float64{} // until text that doesn't fit, or the art, is drawn
 	px0, py0, pw, ph, ok := a.paneRect()
 	if !ok || len(a.shown) == 0 {
 		return
@@ -212,13 +242,17 @@ func (a *app) drawPane(dst *ebiten.Image) {
 	}
 	x, y, w, bottom := px0+inset, py0+inset, pw-2*inset, py0+ph-inset
 	titleH, textH, headH := a.px(th.Pane.TitleSz*1.22), a.px(th.Pane.TextSz*1.5), a.px(th.SmallSize*1.6)
-	wide := pw > ph*1.2 // e.g. a bottom pane: art on the left, text beside it
+	cols := th.Pane.Columns
+	wide := pw > ph*1.2 && len(cols) == 0 // e.g. a bottom pane: art on the left, text beside it
 
 	// art fills a fixed frame, so the text below doesn't jump as the cover, mix image and video
 	// take turns: the video once it plays, else the mix image, else the cover with its spine.
 	art := func(fx, fy, fw, fh float64) {
 		pa := th.Pane.Art
-		fillRound(dst, fx, fy, fw, fh, a.px(pa.Radius), cmp.Or(pa.Bg, dim(black, 0x70)))
+		a.artRect = [4]float64{fx, fy, fw, fh}
+		if pa.Bg.A > 0 { // unset: no frame, the picture floats on the pane
+			fillRound(dst, fx, fy, fw, fh, a.px(pa.Radius), pa.Bg)
+		}
 		if pa.Border > 0 { // drawn last, over the picture's edge
 			defer strokeRound(dst, fx, fy, fw, fh, a.px(pa.Radius), a.px(pa.Border), cmp.Or(pa.BorderColor, dim(th.Accent, 0x60)))
 		}
@@ -227,7 +261,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			k := min(maxW/float64(ib.Dx()), maxH/float64(ib.Dy()))
 			return float64(ib.Dx()) * k, float64(ib.Dy()) * k
 		}
-		pad := a.px(8)
+		pad := a.px(3) // a thin margin: the picture fills the frame
 		show := func(img *ebiten.Image) {
 			iw, ih := fit(img, fw-2*pad, fh-2*pad)
 			if pa.Fit == "cover" { // fill the frame edge to edge; what sticks out is cut off
@@ -273,13 +307,24 @@ func (a *app) drawPane(dst *ebiten.Image) {
 		}
 		drawFace(dst, cover, left, top, cw, ch, 1)
 	}
-	sections := th.Pane.Sections
-	if wide && slices.Contains(sections, "art") {
+	if len(cols) == 0 {
+		cols = [][]string{th.Pane.Sections}
+	}
+	wide = wide && slices.Contains(cols[0], "art")
+	if wide {
 		aw := w * 0.36
 		art(x, y, aw, bottom-y)
 		x, w = x+aw+inset, w-aw-inset
 	}
-	fits := func(h float64) bool { return y+h <= bottom }
+	// What comes after a column's art scrolls, by paneScroll lines up to that column's own
+	// overflow (measured last frame), drawn on a clip of the room left below the art.
+	if len(a.paneOver) != len(cols) {
+		a.paneOver = make([]int, len(cols))
+	}
+	whole, x0, top, colW := dst, x, y, (w-inset*float64(len(cols)-1))/float64(len(cols))
+	var scrolling bool
+	clipTop := top
+	fits := func(h float64) bool { return scrolling || y+h <= bottom }
 	// heading starts a section with a small accent label and a hairline after it.
 	heading := func(label string) {
 		if !fits(headH) {
@@ -305,207 +350,253 @@ func (a *app) drawPane(dst *ebiten.Image) {
 		a.drawText(dst, label, a.small, cx+a.px(9), y+(phh-a.px(th.SmallSize*1.2))/2, col)
 		return pw
 	}
-	for _, sec := range sections {
-		if y >= bottom {
-			break
+	for ci, sections := range cols {
+		x, y, w, dst, scrolling, clipTop = x0+float64(ci)*(colW+inset), top, colW, whole, false, top
+		if ci > 0 { // a hairline between columns
+			vector.FillRect(dst, float32(x-inset/2), float32(top), float32(a.px(1)), float32(bottom-top), dim(th.Accent, 0x40), false)
 		}
-		if isFolder(g) && sec != "art" && sec != "title" { // a folder has no details, media or story
-			continue
+		from, off := slices.Index(sections, "art")+1, float64(min(a.paneScroll, a.paneOver[ci]))*textH
+		if !a.paneTouched { // left alone, what doesn't fit drifts slowly into view
+			off = marquee(float64(a.paneOver[ci])*textH, a.px(th.Pane.TextSz*0.6), 3, a.focusSecs())
+			a.paneAuto = max(a.paneAuto, int(off/textH))
 		}
-		switch sec {
-		case "system": // which system this is: its picture, name, maker and year, and how many games
-			sys := cmp.Or(a.system, g.Sys())
-			si := a.sysInfo(sys)
-			img, logo := a.sysImageOf(sys, cmp.Or(th.Pane.SysImage, th.Systems.Image)), false
-			if l := a.sysLogo(sys); th.Pane.SysLogo && l != nil {
-				img, logo = l, true
+		if wide {
+			from = 0 // the art is beside the text
+		}
+	sectionLoop:
+		for si, sec := range sections {
+			if si == from {
+				scrolling, clipTop = true, y
+				dst = whole.SubImage(rect(x-a.px(4), y, x+w+a.px(4), bottom)).(*ebiten.Image)
+				y -= off
 			}
-			hh, pillH := a.px(th.Pane.TextSz*2.8), a.px(th.SmallSize*1.75)
-			if logo {
-				hh = a.px(th.Pane.TextSz * 4.4) // the logo is the name: give it room to read
+			if y >= bottom && !scrolling {
+				break
 			}
-			if !fits(hh) {
+			if isFolder(g) && sec != "art" && sec != "title" { // a folder has no details, media or story
 				continue
 			}
-			tx := x
-			count := fmt.Sprintf("%d games", a.libTotal())
-			cw, _ := measure(count, a.small)
-			cw += a.px(18)
-			if img != nil {
-				iw, ih := fitIn(img, hh*2.2, hh)
-				if logo { // wide logos: up to half the header, beside the maker and year
-					iw, ih = fitIn(img, w*0.5, hh)
+			switch sec {
+			case "system": // which system this is: its picture, name, maker and year, and how many games
+				sys := cmp.Or(a.system, g.Sys())
+				si := a.sysInfo(sys)
+				img, logo := a.sysImageOf(sys, cmp.Or(th.Pane.SysImage, th.Systems.Image)), false
+				if l := a.sysLogo(sys); th.Pane.SysLogo && l != nil {
+					img, logo = l, true
 				}
-				drawFace(dst, img, x, y+(hh-ih)/2, iw, ih, 1)
-				tx += iw + a.px(14)
-			}
-			if l := wrap(si.Label, f, x+w-tx-cw-a.px(10), 1); len(l) > 0 && !logo {
-				a.drawText(dst, l[0], f, tx, y+hh/2-textH*0.95, th.Text)
-			}
-			sub := si.Maker
-			if si.Year > 0 {
-				sub = strings.TrimPrefix(sub+"  ·  "+strconv.Itoa(si.Year), "  ·  ")
-			}
-			subY := y + hh/2 + a.px(3)
-			if logo {
-				subY = y + (hh-a.px(th.SmallSize*1.2))/2
-			}
-			a.drawText(dst, sub, a.small, tx, subY, th.Dim)
-			top := y
-			y += (hh - pillH) / 2
-			pill(x+w-cw, count, false)
-			y = top + hh + a.px(10)
-			vector.FillRect(dst, float32(x), float32(y), float32(w), float32(a.px(1)), dim(th.Accent, 0x40), false)
-			y += a.px(14)
-		case "art":
-			if !wide {
-				fh := min(w, (bottom-y)*th.Pane.Art.Height)
-				art(x, y, w, fh)
-				y += fh + a.px(16)
-			}
-		case "title":
-			hx := 0.0 // a favorite's heart stands left of its name
-			if g.Favorite {
-				hx = a.titleFace.Size * 1.1
-			}
-			for i, l := range wrap(g.Name, a.titleFace, w-hx, 2) {
-				if fits(titleH) {
-					if i == 0 && g.Favorite {
-						hs := a.titleFace.Size * 0.8
-						drawHeart(dst, x, y+(titleH-hs)/2-a.px(2), hs, theme.Color{R: 0xe8, G: 0x3b, B: 0x5a, A: 0xff})
-					}
-					a.drawText(dst, l, a.titleFace, x+hx, y, th.Text)
+				hh, pillH := a.px(th.Pane.TextSz*2.8), a.px(th.SmallSize*1.75)
+				if logo {
+					hh = a.px(th.Pane.TextSz * 4.4) // the logo is the name: give it room to read
 				}
-				y += titleH
-			}
-			sub := []string{strings.TrimPrefix(sourceLabel(g), fav(g))} // the heart is by the name
-			if isFolder(g) {
-				sub = append(sub, fmt.Sprintf("%d games", a.folderCount(g.Group)))
-			} else {
-				for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
-					if s != "" {
-						sub = append(sub, s)
-					}
-				}
-			}
-			if fits(textH) {
-				cx := x
-				for i, s := range sub { // chips: where it is from first, lit
-					cx += pill(cx, s, i == 0) + a.px(6)
-				}
-				fh := a.px(th.Pane.TextSz * 1.05) // where the game is from, as flags at the right
-				fx := x + w
-				for _, r := range slices.Backward(regions(g.Name)) {
-					fx -= fh * 1.5
-					drawFlag(dst, r, fx, y+a.px(2), fh*1.5, fh)
-					fx -= a.px(6)
-				}
-			}
-			y += textH + a.px(8)
-			// your own stars when you rated it (F9), else the scraped score as stars (it is out
-			// of 20); the scraped score as a number, and the age rating, beside them
-			sc, err := strconv.ParseFloat(in.Score, 64)
-			if (g.Stars > 0 || err == nil || in.Rating != "") && fits(textH) {
-				cx, s := x, a.px(th.Pane.TextSz*1.05)
-				if g.Stars > 0 || err == nil {
-					frac, on := min(sc/20, 1), th.Accent
-					if g.Stars > 0 {
-						frac, on = g.Stars/5, th.Text // yours: bright, so it reads apart from the scraped one
-					}
-					cx += stars(dst, cx, y+a.px(2), s, frac, on, dim(th.Text, 0x30)) + a.px(8)
-				}
-				var parts []string
-				if g.Stars > 0 {
-					parts = append(parts, "yours")
-				}
-				if err == nil {
-					parts = append(parts, fmt.Sprintf("%.1f", sc/2))
-				}
-				label := strings.Join(parts, " · ")
-				if label != "" {
-					a.drawText(dst, label, f, cx, y, th.Dim)
-					lw, _ := measure(label, f)
-					cx += lw + a.px(14)
-				}
-				if in.Rating != "" {
-					pill(cx, in.Rating, true)
-				}
-				y += textH + a.px(6)
-			}
-			y += a.px(6)
-		case "details":
-			rows := [][2]string{{"Genre", in.Genre}, {"Players", in.Players}, {"Developer", in.Developer}, {"Publisher", in.Publisher}, {"Path", gamePath(g)}}
-			lw, any := 0.0, false
-			for _, r := range rows {
-				if tw, _ := measure(r[0], f); r[1] != "" {
-					lw, any = max(lw, tw), true
-				}
-			}
-			if !any {
-				continue
-			}
-			heading("DETAILS")
-			for _, r := range rows {
-				if r[1] == "" {
+				if !fits(hh) {
 					continue
 				}
-				lines := wrap(r[1], f, w-lw-a.px(14), 2)
-				if r[0] == "Path" { // one line, cut on the left: the game's own folder is the end
-					lines = []string{fitLeft(r[1], f, w-lw-a.px(14))}
+				tx := x
+				count := fmt.Sprintf("%d games", a.libTotal())
+				cw, _ := measure(count, a.small)
+				cw += a.px(18)
+				if img != nil {
+					iw, ih := fitIn(img, hh*2.2, hh)
+					if logo { // wide logos: up to half the header, beside the maker and year
+						iw, ih = fitIn(img, w*0.5, hh)
+					}
+					drawFace(dst, img, x, y+(hh-ih)/2, iw, ih, 1)
+					tx += iw + a.px(14)
 				}
-				for i, l := range lines {
-					if fits(textH) {
-						if i == 0 {
-							a.drawText(dst, r[0], f, x, y, th.Dim)
+				if l := wrap(si.Label, f, x+w-tx-cw-a.px(10), 1); len(l) > 0 && !logo {
+					a.drawText(dst, l[0], f, tx, y+hh/2-textH*0.95, th.Text)
+				}
+				sub := si.Maker
+				if si.Year > 0 {
+					sub = strings.TrimPrefix(sub+"  ·  "+strconv.Itoa(si.Year), "  ·  ")
+				}
+				subY := y + hh/2 + a.px(3)
+				if logo {
+					subY = y + (hh-a.px(th.SmallSize*1.2))/2
+				}
+				a.drawText(dst, sub, a.small, tx, subY, th.Dim)
+				top := y
+				y += (hh - pillH) / 2
+				pill(x+w-cw, count, false)
+				y = top + hh + a.px(10)
+				vector.FillRect(dst, float32(x), float32(y), float32(w), float32(a.px(1)), dim(th.Accent, 0x40), false)
+				y += a.px(14)
+			case "art":
+				if !wide {
+					ar := 0.75 // full width for 4:3 video and screenshots
+					if th.Pane.Art.Height >= 1 {
+						ar = 1 // a column of its own (puffbanner): as tall as wide
+					}
+					fh := min(w*ar, (bottom-y)*th.Pane.Art.Height)
+					art(x, y, w, fh)
+					y += fh + a.px(16)
+				}
+			case "title":
+				hx := 0.0 // a favorite's heart stands left of its name
+				if g.Favorite {
+					hx = a.titleFace.Size * 1.1
+				}
+				lines := 3
+				if scrolling {
+					lines = math.MaxInt // all of it: the pane's text scrolls
+				}
+				name := wrap(a.title(g), a.titleFace, w-hx, lines)
+				if th.Pane.TitleLogo && !isFolder(g) && (b.logo != nil || !b.extrasDone) { // the logo, centred; room kept for it while it loads
+					if lh := titleH * 2.4; b.logo != nil && fits(lh) {
+						iw, ih := fitIn(b.logo, w, lh)
+						drawFace(dst, b.logo, x+(w-iw)/2, y+(lh-ih)/2, iw, ih, 1)
+					}
+					name, y = nil, y+titleH*2.4+a.px(8)
+				}
+				for i, l := range name {
+					if fits(titleH) {
+						if i == 0 && g.Favorite {
+							hs := a.titleFace.Size * 0.8
+							drawHeart(dst, x, y+(titleH-hs)/2-a.px(2), hs, theme.Color{R: 0xe8, G: 0x3b, B: 0x5a, A: 0xff})
 						}
-						a.drawText(dst, l, f, x+lw+a.px(14), y, th.Text)
+						a.drawText(dst, l, a.titleFace, x+hx, y, th.Text)
+					}
+					y += titleH
+				}
+				sub := []string{strings.TrimPrefix(sourceLabel(g), fav(g))} // the heart is by the name
+				if isFolder(g) {
+					sub = append(sub, fmt.Sprintf("%d games", a.folderCount(g.Group)))
+				} else {
+					for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
+						if s != "" {
+							sub = append(sub, s)
+						}
+					}
+				}
+				if fits(textH) {
+					cx := x
+					for i, s := range sub { // chips: where it is from first, lit
+						cx += pill(cx, s, i == 0) + a.px(6)
+					}
+					fh := a.px(th.Pane.TextSz * 1.05) // where the game is from, as flags at the right
+					fx := x + w
+					for _, r := range slices.Backward(regions(g.Name)) {
+						fx -= fh * 1.5
+						drawFlag(dst, r, fx, y+a.px(2), fh*1.5, fh)
+						fx -= a.px(6)
+					}
+				}
+				y += textH + a.px(8)
+				// your own stars when you rated it (F9), else the scraped score as stars (it is out
+				// of 20); the scraped score as a number, and the age rating, beside them
+				sc, err := strconv.ParseFloat(in.Score, 64)
+				if (g.Stars > 0 || err == nil || in.Rating != "") && fits(textH) {
+					cx, s := x, a.px(th.Pane.TextSz*1.05)
+					if g.Stars > 0 || err == nil {
+						frac, on := min(sc/20, 1), th.Accent
+						if g.Stars > 0 {
+							frac, on = g.Stars/5, th.Text // yours: bright, so it reads apart from the scraped one
+						}
+						cx += stars(dst, cx, y+a.px(2), s, frac, on, dim(th.Text, 0x30)) + a.px(8)
+					}
+					var parts []string
+					if g.Stars > 0 {
+						parts = append(parts, "yours")
+					}
+					if err == nil {
+						parts = append(parts, fmt.Sprintf("%.1f", sc/2))
+					}
+					label := strings.Join(parts, " · ")
+					if label != "" {
+						a.drawText(dst, label, f, cx, y, th.Dim)
+						lw, _ := measure(label, f)
+						cx += lw + a.px(14)
+					}
+					if in.Rating != "" {
+						pill(cx, in.Rating, true)
+					}
+					y += textH + a.px(6)
+				}
+				y += a.px(6)
+			case "details":
+				rows := [][2]string{{"Genre", in.Genre}, {"Players", in.Players}, {"Developer", in.Developer}, {"Publisher", in.Publisher}, {"Path", gamePath(g)}}
+				lw, any := 0.0, false
+				for _, r := range rows {
+					if tw, _ := measure(r[0], f); r[1] != "" {
+						lw, any = max(lw, tw), true
+					}
+				}
+				if !any {
+					continue
+				}
+				heading("DETAILS")
+				for _, r := range rows {
+					if r[1] == "" {
+						continue
+					}
+					lines := wrap(r[1], f, w-lw-a.px(14), 2)
+					if r[0] == "Path" { // one line, cut on the left: the game's own folder is the end
+						lines = []string{fitLeft(r[1], f, w-lw-a.px(14))}
+					}
+					for i, l := range lines {
+						if fits(textH) {
+							if i == 0 {
+								a.drawText(dst, r[0], f, x, y, th.Dim)
+							}
+							a.drawText(dst, l, f, x+lw+a.px(14), y, th.Text)
+						}
+						y += textH
+					}
+				}
+				y += a.px(8)
+			case "media":
+				heading("MEDIA")
+				cx, gap, rowH := x, a.px(6), a.px(th.SmallSize*1.75)
+				for _, m := range []struct {
+					label string
+					have  bool
+				}{{strings.TrimSpace(hint("manual") + " Manual"), gi.manual != ""}, {strings.TrimSpace(hint("video") + " Video"), gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
+					tw, _ := measure(m.label, a.small)
+					if cx > x && cx+tw+a.px(18) > x+w { // next row
+						cx, y = x, y+rowH+gap
+					}
+					if !fits(rowH) {
+						break
+					}
+					cx += pill(cx, m.label, m.have) + gap
+				}
+				y += rowH + a.px(14)
+			case "description":
+				if in.Description == "" {
+					continue
+				}
+				heading("ABOUT")
+				for _, l := range wrap(in.Description, f, w, math.MaxInt) {
+					if !fits(textH) {
+						break sectionLoop
+					}
+					if y+textH > clipTop && y < bottom { // drawn only where it shows
+						a.drawText(dst, l, f, x, y, dim(th.Text, 0xd0))
 					}
 					y += textH
 				}
 			}
-			y += a.px(8)
-		case "media":
-			heading("MEDIA")
-			cx, gap, rowH := x, a.px(6), a.px(th.SmallSize*1.75)
-			for _, m := range []struct {
-				label string
-				have  bool
-			}{{hint("manual") + " Manual", gi.manual != ""}, {hint("video") + " Video", gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
-				tw, _ := measure(m.label, a.small)
-				if cx > x && cx+tw+a.px(18) > x+w { // next row
-					cx, y = x, y+rowH+gap
-				}
-				if !fits(rowH) {
-					break
-				}
-				cx += pill(cx, m.label, m.have) + gap
-			}
-			y += rowH + a.px(14)
-		case "description":
-			if in.Description == "" {
-				continue
-			}
-			heading("ABOUT")
-			lines, fit := wrap(in.Description, f, w, math.MaxInt), int((bottom-y)/textH)
-			if fit <= 0 {
-				continue
-			}
-			a.paneMax = max(len(lines)-fit, 0)
-			a.paneScroll = min(a.paneScroll, a.paneMax)
-			lines = lines[a.paneScroll:][:min(fit, len(lines)-a.paneScroll)]
-			if a.paneScroll < a.paneMax { // more below: scroll for it
-				lines[len(lines)-1] += " …"
-			}
-			for _, l := range lines {
-				a.drawText(dst, l, f, x, y, dim(th.Text, 0xd0))
-				y += textH
+		}
+		a.paneOver[ci] = 0
+		if scrolling {
+			a.paneOver[ci] = max(int(math.Ceil((y+off-bottom)/textH)), 0)
+			if y > bottom+1 { // more below: the only hint, on a phone, that it scrolls
+				mw, _ := measure("…", f)
+				a.drawText(whole, "…", f, x+w-mw, bottom, th.Accent) // in the inset under the text
 			}
 		}
+		a.paneMax = max(a.paneMax, a.paneOver[ci])
 	}
+	a.paneScroll = min(a.paneScroll, a.paneMax)
 }
 
-// scrollPane scrolls the pane's description by d lines, within what was last drawn.
-func (a *app) scrollPane(d int) { a.paneScroll = min(max(a.paneScroll+d, 0), a.paneMax) }
+// scrollPane scrolls the pane's text by d lines, within what was last drawn.
+func (a *app) scrollPane(d int) {
+	if !a.paneTouched { // by hand from now on, from where it had drifted to
+		a.paneTouched, a.paneScroll = true, a.paneAuto
+	}
+	a.paneScroll = min(max(a.paneScroll+d, 0), a.paneMax)
+}
 
 // openMedia opens the selected game's manual or video ("manual"/"video") in the
 // system viewer. Caller holds a.mu.
@@ -517,7 +608,7 @@ func (a *app) openMedia(kind string) {
 	gi := a.infoFor(g)
 	p := map[string]string{"manual": gi.manual, "video": gi.video}[kind]
 	if p == "" {
-		a.status = "No " + kind + " for " + g.Name + " — turn it on in settings (Tab) and download missing media"
+		a.status = "No " + kind + " for " + g.Name + " — turn it on in settings (" + hint("menu") + ") and download missing media"
 		return
 	}
 	if ebiten.IsFullscreen() {
@@ -554,11 +645,19 @@ func openArgs(goos, path string) []string {
 	return []string{"xdg-open", path}
 }
 
-// applyIcon sets the window icon from config; empty restores the default.
+// appIcon is pufflauncher's own icon (assets/AppIcons), the window's unless config names another.
+//
+//go:embed icon.png
+var appIcon []byte
+
+// applyIcon sets the window icon from config; empty restores the app's own.
 func (a *app) applyIcon() error {
 	if a.cfg.Icon == "" {
-		ebiten.SetWindowIcon(nil)
-		return nil
+		img, err := art.DecodeReader(bytes.NewReader(appIcon), 256)
+		if err == nil {
+			ebiten.SetWindowIcon([]image.Image{img})
+		}
+		return err
 	}
 	img, err := art.Decode(a.cfg.Icon, 256)
 	if err != nil {

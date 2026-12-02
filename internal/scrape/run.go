@@ -84,9 +84,9 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, dir st
 	want.Cover, want.Info = true, true
 	var todo []library.Game
 	var needs []Need
-	queued := map[string]bool{} // art keys: other versions of a game share its media
+	queued := map[string]bool{} // media names: two games in one file (a ScummVM folder) share it
 	for _, g := range games {
-		if queued[library.MediaFolder(g)] || g.Missing {
+		if queued[g.Sys()+"/"+library.MediaName(g)] || g.Missing {
 			continue
 		}
 		c, s := art.Find(g, dirs)
@@ -101,8 +101,8 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, dir st
 		n := Need{
 			Cover:  c == "",
 			Spine:  s == "",
-			Manual: !checked.Manual && Media(dir, g, "manual") == "",
-			Video:  !checked.Video && Media(dir, g, "video") == "",
+			Manual: !checked.Manual && !slices.ContainsFunc(dirs, func(d string) bool { return Media(d, g, "manual") != "" }),
+			Video:  !checked.Video && !slices.ContainsFunc(dirs, func(d string) bool { return Media(d, g, "video") != "" }),
 			Info:   !checked.Info || in.Version < infoVersion,
 			Extras: extras,
 		}
@@ -111,7 +111,7 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, dir st
 		}
 		n = n.and(want).and(can)
 		if n.any() {
-			queued[library.MediaFolder(g)] = true
+			queued[g.Sys()+"/"+library.MediaName(g)] = true
 			todo = append(todo, g)
 			needs = append(needs, n)
 		}

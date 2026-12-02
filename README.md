@@ -35,10 +35,13 @@ A fast, themeable frontend for ScummVM, DOS and console games, written in Go wit
   Zipped ScummVM games are no longer scanned: unpacking them made every launch slow. Convert them once with
   `pufflauncher pack game.zip`.
 - Two modes in one window: a desktop window, and fullscreen couch mode with a gamepad.
-- Themes are data folders (`theme.toml` + images). Four are built in: **Retro Shelf** (wooden shelves of box
-  spines), **Showcase** (front covers with a CRT scanline look), **Carousel** (an endless ring of solid 3D
-  boxes with a mirror floor, or ScreenScraper's 3D box art when you have it) and **Arcade Wheel** (game logos
-  on a vertical wheel at the right edge, over the game's fan art).
+- Themes are data folders (`theme.toml` + images). These are built in: **Retro Shelf** (wooden shelves of box
+  spines), **Showcase** (front covers with a CRT scanline look), **Arcade Wheel** (game logos
+  on a spin wheel at the right edge that turns clockwise, over the game's fan art), **List**, **Pufftheme** (an
+  endless ring of solid 3D boxes with a mirror floor over the game's fan art, or ScreenScraper's 3D box art
+  when you have it, the game's logo under it and a ring of system logos on the systems page), **Puff Banner**
+  (Pufftheme under a full-width band with the game's story, logo, details and video) and **Puffshelf** (Retro
+  Shelf with decorations on the shelves).
 - Box art comes from local files, libretro-thumbnails, ScreenScraper and SteamGridDB.
 - `pack` converts game folders and zips into small `.sqsh` images. Saving space and running small images is
   the point of the project.
@@ -81,9 +84,10 @@ make help                            # test, race, vet, fmt-check, check, cross,
 
 **Keys:** arrows / D-pad move, Enter / A launches, type to search, Esc clears the search, then goes up out of a
 folder, then back to the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 changes the order (by name,
-year released, rating, genre, recently played; every start is by name). A tag marks where each group starts
-(a letter, a year, a number of stars, a genre, or when you last played), and moving into another group shows
-its name big for a moment. F7 / R1 marks the selected game as a
+year released, rating, genre, recently played; every start is by name). Each group is marked where it starts
+(a letter, a year, a number of stars, a genre, or when you last played): in yellow with a black border, on shelves
+and in the grid sideways before its first box, on the carousel over its first box, and in the list at the right. Moving into another group in the list or arcade wheel shows its name big for a
+moment. F7 / R1 marks the selected game as a
 favorite (♥; favorites always come first), and F9 gives it your own rating in half stars, 0.5 to 5 (rating sorts by them before the scraped score). F10 / F12 (or L2 on a pad) switch to the previous / next system without leaving the library. F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
 viewer. F1 / R2 (or a click on the pane) shows the selected game's info full screen. The pane on the right
 shows the selected game's cover, spine, info, and which media it has.
@@ -158,11 +162,12 @@ The API is documented at [screenscraper.fr/webapi2.php](https://www.screenscrape
 (`~/.cache/pufflauncher/` on Linux, `~/Library/Caches/pufflauncher/` on macOS, `%LocalAppData%\pufflauncher\` on
 Windows); past 5 MB it is kept as `pufflauncher.log.1` and a new one starts. `PUFFLAUNCHER_LOG=debug` also logs
 every web request, and the frame rate every 2 seconds. Everything is saved in Settings → Folders → Downloaded media (`media_dir`), by default the cache's `art`
-folder (`~/.cache/pufflauncher/art/` on Linux), named by
-the game's title without its version, laid out like your game folders: `scummvm/The Dig/cover.png`, `spine.png`,
-`manual.pdf`, `video.mp4`, `info.json`, and the system's logo as `scummvm/system-logo.png`. Media saved by older
-versions under flat names (`dig.png`, `dig-spine.png`, `dig.json`) is still read; `pufflauncher tidy-media` (`-n` to
-see first) moves it into the folders.
+folder (`~/.cache/pufflauncher/art/` on Linux), laid out as ES-DE lays out its `downloaded_media`: a folder
+per system and kind, each file named after the game's file (`psx/covers/Alien Trilogy (USA).png`,
+`psx/spines/…`, `psx/videos/…mp4`, `psx/info/…json`). ES-DE's media folder can be used as it is, with no copying,
+and its `gamelist.xml` descriptions are read too. Media from older versions is moved into the new layout when the
+app starts (`pufflauncher migrate-media` does it by hand). See **[docs/MEDIA.md](docs/MEDIA.md)** for the
+layout, using ES-DE's media (`pufflauncher import-esde`), and moving old media.
 
 **Themes:** see **[docs/THEMES.md](docs/THEMES.md)** for how to make one, with every setting. In short: copy a folder from `internal/theme/builtin/` to `~/.config/pufflauncher/themes/<name>/` and edit
 its `theme.toml`. Besides colors, fonts, images and the layout (`grid`, `spines`, `fronts` or `carousel`), the
@@ -181,8 +186,11 @@ spine on the side. `orientation = "vertical"` with `position = "right"` makes an
 carousel stays smooth with hundreds of games: only visible boxes are drawn, and art for games far behind is
 freed past ~256 MB of GPU memory.
 
-**Icon:** the `icon` setting (or "Window icon" in settings) sets the window/taskbar icon on Linux and
-Windows. `make cross ICON=icon.png` also embeds it in the Windows `.exe`. In settings, Enter on **+ Add folder…** opens the system folder dialog, and **E** lets you type
+**Icon:** the window/taskbar icon is pufflauncher's own (on X11 and Windows); the `icon` setting (or "Window
+icon" in settings) picks another. `make cross` puts it in the Windows `.exe` too (`ICON=other.png` for another).
+On Linux, `make appimage` builds `dist/pufflauncher-linux-x86_64.AppImage`, which carries the icon and a menu
+entry for docks and menus: a plain Linux binary has no icon of its own. macOS shows no icon yet (there is no
+`.app` bundle). In settings, Enter on **+ Add folder…** opens the system folder dialog, and **E** lets you type
 the path instead (Tab completes it).
 
 **Files:**
@@ -199,10 +207,23 @@ the path instead (Tab completes it).
 - **An emulator per system.** In settings → Emulators, each system you have gets *Run all games with*:
   - **auto**: standalone ScummVM and DOSBox, and for consoles the first RetroArch core installed in the order
     ES-DE prefers (snes9x for SNES, mednafen_psx_hw for PlayStation…)
-  - **standalone program**: its path below, run as `<program> <game file>`
+  - **standalone program**: its path below, run as `<program> <game file>` (with the right arguments when it
+    is one of the emulator apps below)
   - **any installed RetroArch core** for that system
+  - **an installed emulator app**, found on `PATH` or as a Linux flatpak, started the way ES-DE starts it:
+    Dolphin (GameCube, Wii), PCSX2 or Play! (PS2), Rosalie's Mupen GUI, simple64, Mupen64Plus or ares (N64),
+    Flycast or Redream (Dreamcast), PPSSPP (PSP), Eden or Ryujinx (Switch), Vita3K (PS Vita). Auto picks the
+    first one for systems with no RetroArch core installed (PS2, Switch and PS Vita have none). On macOS and
+    Windows, set the standalone program's path instead. A PS Vita game is a `.psvita` file holding the title
+    id of a game installed in Vita3K.
+  - **on Android**, the installed apps among DuckStation, PPSSPP, ScummVM, Dolphin (and MMJR/MMJR2),
+    NetherSX2/AetherSX2, ARMSX2, EmuCoreX, Play!, M64Plus FZ, Mupen64Plus AE, Flycast, Redream, Kenji-NX
+    (Switch), Vita3K and EmuCoreV. Give each app access to its system's folder once, in its own settings.
 
-  In `config.toml` this is `[emulators]` (`snes = "bsnes"`, `psx = "standalone"`) and `[programs]`
+  One game can have its own: select it, open settings → Emulators, and set *Run this game with* at the top.
+
+  In `config.toml` this is `[emulators]` (`snes = "bsnes"`, `psx = "standalone"`), `[game_emulators]` (by game
+  id, as `pufflauncher list` shows it) and `[programs]`
   (`psx = "/usr/bin/duckstation-qt"`). Older `runner`, `retroarch_core`, `snes_core` and `dosbox` settings
   are moved there on the next start. DOSBox (Staging, DOSBox-X or plain) is found on `PATH`.
 - **ScummVM under its RetroArch core:** ScummVM is still needed to scan folders and look inside archives.
@@ -345,3 +366,6 @@ Saves always go to a per-game save dir and are never written inside an image.
 - CI builds and runs the tests natively on Linux, macOS and Windows, but the UI isn't tested by hand on macOS or Windows yet.
 
 See [ROADMAP.md](ROADMAP.md) for planned features, DOSBox and ROM support, and the Android research notes.
+
+Gamepad button and key icons: [PromptFont](https://shinmera.com/promptfont) by Yukari "Shinmera" Hafner, SIL Open Font
+License 1.1 (`internal/ui/promptfont/LICENSE.txt`).

@@ -3,17 +3,6 @@ name = "Showcase"
 layout = "fronts"
 padding = 28
 
-[colors]
-background = "#10121d"
-panel = "#181b2be6"
-text = "#e3e6f3"
-text_dim = "#8a90ad"
-accent = "#8fd3e0"       # soft display-case light
-wall_top = "#1c2038"
-wall_bottom = "#0b0c16"
-plank = "#2c3048"        # the shelf; its grain is drawn from these two colours
-plank_edge = "#59618c"
-
 [shelf]
 box_width = 160
 box_height = 226
@@ -27,6 +16,9 @@ depth = 0.14             # solid boxes, their sides turned to the middle of the 
 gloss = 0.7              # light on their glossy fronts
 zoom = 1.1         # the selected box stands out
 
+[background]
+game_art = []      # no fan art behind the games
+
 [effects]
 vignette = 0.4
 scanlines = 0.08
@@ -36,10 +28,11 @@ glow = 0.5         # light on the wall behind the shelves
 # leave one out to hide it. A pane wider than tall puts the art left of the text.
 [pane]
 position = "right"   # right, left, bottom or none
-size = 0.33          # a third of the window (or pixels: 400)
+size = 0.45          # 45% of the window (or pixels: 400)
 sections = ["system", "art", "title", "details", "media", "description"]
 
 # The systems page: a grid of cards with maker, year and games count.
 [systems]
 layout = "grid"
 show = ["image", "label", "maker", "year", "count"]
+logo = true              # the system's logo from ScreenScraper, once downloaded, in place of its name

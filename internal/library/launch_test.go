@@ -1,6 +1,7 @@
 package library
 
 import (
+	"archive/zip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,20 +91,54 @@ func TestOpts(t *testing.T) {
 	c, _, _ := config.Load(t.TempDir())
 	c.RetroArch = "/ra"
 	c.Emulators["snes"] = "/cores/bsnes_libretro.so"
-	if o, err := Opts(c, SNES); err != nil || o.Core != "/cores/bsnes_libretro.so" || o.RetroArch != "/ra" {
+	if o, err := Opts(c, SNES, ""); err != nil || o.Core != "/cores/bsnes_libretro.so" || o.RetroArch != "/ra" {
 		t.Fatalf("core path: %+v %v", o, err)
 	}
 	c.Emulators["snes"] = Standalone
-	if _, err := Opts(c, SNES); err == nil {
+	if _, err := Opts(c, SNES, ""); err == nil {
 		t.Fatal("standalone without a program should explain itself")
 	}
 	c.Programs["snes"] = "/bin/snes9x-gtk"
-	if o, err := Opts(c, SNES); err != nil || o.Program != "/bin/snes9x-gtk" || o.Core != "" {
+	if o, err := Opts(c, SNES, ""); err != nil || o.Program != "/bin/snes9x-gtk" || o.Core != "" {
 		t.Fatalf("standalone: %+v %v", o, err)
 	}
 	c.Programs["dos"] = "/bin/dosbox-x"
-	if o, err := Opts(c, DOS); err != nil || o.Program != "/bin/dosbox-x" { // auto is standalone for DOS
+	if o, err := Opts(c, DOS, ""); err != nil || o.Program != "/bin/dosbox-x" { // auto is standalone for DOS
 		t.Fatalf("dos: %+v %v", o, err)
+	}
+	c.GameEmulators["zelda"] = "/cores/snes9x_libretro.so" // its own, over the system's
+	if o, err := Opts(c, SNES, "zelda"); err != nil || o.Core != "/cores/snes9x_libretro.so" {
+		t.Fatalf("own emulator: %+v %v", o, err)
+	}
+	if o, err := Opts(c, SNES, "mario"); err != nil || o.Program != "/bin/snes9x-gtk" {
+		t.Fatalf("another game: %+v %v", o, err)
+	}
+}
+
+func TestNeoGeo(t *testing.T) {
+	for name, c := range map[string]struct {
+		files []string
+		want  bool
+	}{
+		"mslug":   {[]string{"201-c1.c1", "201-M1.M1", "201-p1.p1"}, true},
+		"neotris": {[]string{"000-lo.lo", "tris-c1.bin"}, true},
+		"ddcrew":  {[]string{"epr-14127.c1", "epr-14128.c2"}, false}, // Sega chips named by their place on the board
+		"ikari":   {[]string{"1.4p", "p10.3h"}, false},
+	} {
+		p := filepath.Join(t.TempDir(), name+".zip")
+		f, _ := os.Create(p)
+		z := zip.NewWriter(f)
+		for _, n := range c.files {
+			z.Create(n)
+		}
+		z.Close()
+		f.Close()
+		if NeoGeo(p) != c.want {
+			t.Errorf("%s: want %v", name, c.want)
+		}
+	}
+	if NeoGeo("missing.zip") {
+		t.Error("a missing file is no Neo Geo set")
 	}
 }
 
@@ -114,17 +149,27 @@ func TestOptsCoreRunner(t *testing.T) {
 	c, _, _ := config.Load(t.TempDir())
 	c.Emulators["snes"], c.Emulators["gb"], c.Emulators["dos"] = "/cores/bsnes_libretro.so", "sameboy", Standalone
 	for sys, core := range map[string]string{SNES: "snes9x", "gb": "sameboy", DOS: "dosbox_pure"} {
-		if o, err := Opts(c, sys); err != nil || o.Core != core || o.RetroArch != "runner" || o.Program != "" {
+		if o, err := Opts(c, sys, ""); err != nil || o.Core != core || o.RetroArch != "runner" || o.Program != "" {
 			t.Errorf("%s: %+v %v", sys, o, err)
 		}
 	}
-	if _, err := Opts(c, "nosuch"); err == nil {
+	if _, err := Opts(c, "nosuch", ""); err == nil {
 		t.Error("a system with no cores should explain itself")
+	}
+	c.Emulators["n64"] = "Rosalie's Mupen GUI" // a desktop app, from a config copied from a PC
+	if o, err := Opts(c, "n64", ""); err != nil || o.Core != "mupen64plus_next" {
+		t.Errorf("desktop app name on a host: %+v %v", o, err)
 	}
 	HostApps = func(sys string) []string { return []string{"App"} }
 	defer func() { HostApps = nil }()
+	if o, err := Opts(c, "wii", ""); err != nil || o.Program != "App" || o.Core != "" { // auto: the installed app, not a core it can't see
+		t.Fatalf("wii auto: %+v %v", o, err)
+	}
+	if o, err := Opts(c, "gba", ""); err != nil || o.Core != "mgba" { // no known apps: auto stays a core
+		t.Fatalf("gba auto: %+v %v", o, err)
+	}
 	c.Emulators["psx"] = "App"
-	o, err := Opts(c, "psx")
+	o, err := Opts(c, "psx", "")
 	if err != nil || o.Program != "App" || o.Core != "" || o.RetroArch != "" {
 		t.Fatalf("app: %+v %v", o, err)
 	}
@@ -219,5 +264,43 @@ func TestDOSImageExtractsToConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(want, "SAVE.000")); err != nil {
 		t.Fatal("the old copy's save was not carried over:", err)
+	}
+}
+
+// A known emulator app is found on PATH, gets its own arguments, and is auto for systems no
+// core plays; a typed path to it gets them too; PS Vita games pass their title id.
+func TestOptsApps(t *testing.T) {
+	bin := t.TempDir()
+	for _, n := range []string{"dolphin-emu", "pcsx2-qt"} {
+		os.WriteFile(filepath.Join(bin, n), []byte("#!/bin/sh\n"), 0o755)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", t.TempDir()) // no flatpaks
+	c, _, _ := config.Load(t.TempDir())
+	c.Emulators["gc"] = "Dolphin"
+	if o, err := Opts(c, "gc", ""); err != nil || o.Program != filepath.Join(bin, "dolphin-emu") || !reflect.DeepEqual(o.Args, []string{"-b", "-e"}) {
+		t.Fatalf("dolphin: %+v %v", o, err)
+	}
+	if o, err := Opts(c, "ps2", ""); err != nil || o.Program != filepath.Join(bin, "pcsx2-qt") || o.Args[0] != "-batch" { // auto: no core plays PS2
+		t.Fatalf("ps2 auto: %+v %v", o, err)
+	}
+	if _, err := Opts(c, "switch", ""); err == nil {
+		t.Fatal("no Switch emulator installed should explain itself")
+	}
+	c.Emulators["gc"], c.Programs["gc"] = Standalone, "/opt/dolphin-emu"
+	o, err := Opts(c, "gc", "")
+	if err != nil || !reflect.DeepEqual(o.Args, []string{"-b", "-e"}) {
+		t.Fatalf("typed path: %+v %v", o, err)
+	}
+	l := &Library{}
+	cmd, _, err := l.Command("", &Game{System: "gc", Source: FromROM, Path: "/r/gc/z.rvz"}, o)
+	if want := []string{"/opt/dolphin-emu", "-b", "-e", "/r/gc/z.rvz"}; err != nil || !reflect.DeepEqual(cmd.Args, want) {
+		t.Fatalf("gc command: %v %v", cmd.Args, err)
+	}
+	vita := filepath.Join(t.TempDir(), "Game.psvita")
+	os.WriteFile(vita, []byte("PCSE00000\n"), 0o644)
+	cmd, _, err = l.Command("", &Game{System: "psvita", Source: FromROM, Path: vita}, LaunchOpts{Program: "vita3k", Args: []string{"-r"}})
+	if want := []string{"vita3k", "-r", "PCSE00000"}; err != nil || !reflect.DeepEqual(cmd.Args, want) {
+		t.Fatalf("vita: %v %v", cmd.Args, err)
 	}
 }

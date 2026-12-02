@@ -7,8 +7,10 @@ package theme
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"image/color"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,8 +37,9 @@ type Theme struct {
 	FontSize  float64 `toml:"font_size"`
 	SmallSize float64 `toml:"small_size"`
 	Caption   float64 `toml:"caption_size"` // the selected game's name under shelves and the carousel
+	CaptionAs string  `toml:"caption"`      // what that caption shows: see Captions
 	Pad       float64 `toml:"padding"`
-	Zoom      float64 `toml:"zoom"` // 0..1 size of the games in the library: 0 as the theme sizes them, 1 three to a row; the user's setting wins
+	Zoom      float64 `toml:"zoom"` // 0..1 size of the games in the library: 0 as the theme sizes them, 1 three to a row (two where it fits fewer); the user's setting wins
 
 	Colors  `toml:"colors"`
 	Tiles   `toml:"grid"`
@@ -53,9 +56,11 @@ type Theme struct {
 	Aspect map[string]toml.Primitive `toml:"aspect"`
 	Varies bool                      `toml:"-"` // some [aspect] table exists: reload when the window shape changes
 
-	Dir    string `toml:"-"` // theme folder; "" for built-ins
-	LibDir string `toml:"-"` // the library theme's folder, for its images and fonts
+	files, libFiles fs.FS // the theme's folder and its library theme's (built-ins: inside the binary), for images and fonts
 }
+
+// Captions: the selected game's name, its logo (the name until one is downloaded), or nothing.
+var Captions = []string{"name", "logo", "none"}
 
 // Aspects are the window shapes a theme can override settings for, as [aspect."4:3"].
 var Aspects = []string{"16:9", "16:10", "4:3", "1:1"}
@@ -83,7 +88,7 @@ type Systems struct {
 	Layout string   `toml:"layout"` // see SysLayouts
 	Show   []string `toml:"show"`   // any of SysShow, in display order
 	Image  string   `toml:"image"`  // per-system picture in the theme folder; {system} is its folder name
-	Logo   bool     `toml:"logo"`   // the system's logo from ScreenScraper, once downloaded, in place of image (and the label)
+	Logo   bool     `toml:"logo"`   // the system's logo (downloaded from ScreenScraper, else built in) in place of image (and the label)
 	ItemW  float64  `toml:"item_width"`
 	ItemH  float64  `toml:"item_height"`
 	Gap    float64  `toml:"gap"`
@@ -99,9 +104,10 @@ type SysInfo struct {
 	Description string `toml:"description"`
 }
 
-// SysLayouts: list (rows), grid (cards wrapping across the window) or strip (one row of
-// cards, scrolling sideways around the selected one).
-var SysLayouts = []string{"list", "grid", "strip"}
+// SysLayouts: list (rows), grid (cards wrapping across the window), strip (one row of
+// cards, scrolling sideways around the selected one) or carousel (the library's ring, with
+// the [carousel] spacing and reflection, turning to the selected system).
+var SysLayouts = []string{"list", "grid", "strip", "carousel"}
 
 // SysShow is what a system entry can show; description is the selected system's, under the entries.
 var SysShow = []string{"image", "label", "maker", "year", "count", "description"}
@@ -192,26 +198,28 @@ type Ring struct {
 	Reflection  float64 `toml:"reflection"`  // 0..1 strength of the mirror image under the boxes
 	Art         string  `toml:"art"`         // box3d, cover, logo or marquee (see RingArts)
 	Boxes       string  `toml:"boxes"`       // solid: covers are drawn as 3D boxes (spine on the side); flat: as cards
-	Orientation string  `toml:"orientation"` // horizontal ring, or vertical (a wheel turning top to bottom)
-	Position    string  `toml:"position"`    // vertical ring: center, left or right of the window
+	Orientation string  `toml:"orientation"` // horizontal ring, vertical (a drum turning top to bottom) or wheel (a flat spin wheel)
+	Position    string  `toml:"position"`    // vertical and wheel: center, left or right of the window
 }
 
 // Choices for the carousel settings.
 var (
 	RingArts      = []string{"box3d", "cover", "logo", "marquee"}
 	RingBoxes     = []string{"solid", "flat"}
-	RingOrients   = []string{"horizontal", "vertical"}
+	RingOrients   = []string{"horizontal", "vertical", "wheel"}
 	RingPositions = []string{"center", "left", "right"}
 )
 
 // Pane is the selected game's info panel. Its sections are stacked in the order given;
 // in a pane wider than tall (e.g. at the bottom) the art sits left of the text.
 type Pane struct {
-	Position string   `toml:"position"`   // right, left, bottom or none
-	Size     float64  `toml:"size"`       // width for left/right, height for bottom; 1 or less is a share of the window (0.33)
-	Sections []string `toml:"sections"`   // any of PaneSections, in display order
-	TitleSz  float64  `toml:"title_size"` // the game's name
-	TextSz   float64  `toml:"text_size"`  // everything else
+	Position  string     `toml:"position"`   // right, left, bottom, top or none
+	Size      float64    `toml:"size"`       // width for left/right, height for bottom/top; 1 or less is a share of the window (0.33)
+	Sections  []string   `toml:"sections"`   // any of PaneSections, in display order
+	Columns   [][]string `toml:"columns"`    // in place of sections: side by side columns of sections, left to right
+	TitleLogo bool       `toml:"title_logo"` // the title section shows the game's logo, once downloaded, in place of its name
+	TitleSz   float64    `toml:"title_size"` // the game's name
+	TextSz    float64    `toml:"text_size"`  // everything else
 
 	Fill        bool    `toml:"fill"`         // right/left: the pane runs the window's full height, flush with its edge (bottom: its full width)
 	Radius      float64 `toml:"radius"`       // corner rounding; 0 = square (a filled pane is always square)
@@ -231,7 +239,7 @@ type PaneArt struct {
 	Radius      float64 `toml:"radius"`       // corner rounding of the frame
 	Border      float64 `toml:"border"`       // outline width; 0 = none
 	BorderColor Color   `toml:"border_color"` // unset = a faint accent
-	Bg          Color   `toml:"background"`   // behind the picture; unset = a dark veil
+	Bg          Color   `toml:"background"`   // a frame behind the picture; unset = none (transparent)
 }
 
 // PaneArtFits are the ways a picture fills the art frame.
@@ -242,6 +250,7 @@ const (
 	PaneRight  = "right"
 	PaneLeft   = "left"
 	PaneBottom = "bottom"
+	PaneTop    = "top" // full width over the games; the search bar shows only while typing
 	PaneNone   = "none"
 )
 
@@ -275,36 +284,45 @@ func (c *Color) UnmarshalText(b []byte) error {
 
 func Default() Theme {
 	return Theme{
-		Name: "Default", Layout: Grid, FontSize: 16, SmallSize: 13, Pad: 20, Caption: 21,
+		Name: "Default", Layout: Grid, FontSize: 16, SmallSize: 13, Pad: 20, Caption: 21, CaptionAs: "name",
 		Colors: Colors{
-			Bg:        Color{0x16, 0x17, 0x1d, 0xff},
-			Panel:     Color{0x20, 0x22, 0x2b, 0xff},
-			Tile:      Color{0x2b, 0x2e, 0x3a, 0xff},
-			TileSel:   Color{0x3a, 0x3f, 0x52, 0xff},
-			Text:      Color{0xee, 0xee, 0xf2, 0xff},
-			Dim:       Color{0x9a, 0x9d, 0xab, 0xff},
-			Accent:    Color{0xf2, 0xa9, 0x3b, 0xff},
-			Wall:      Color{0x16, 0x17, 0x1d, 0xff},
-			WallTop:   Color{0x16, 0x17, 0x1d, 0xff},
-			Plank:     Color{0x5a, 0x3a, 0x22, 0xff},
-			PlankEdge: Color{0x8a, 0x5e, 0x3a, 0xff},
+			// Sunset palette: #ffd319 #ff901f #ff2975 #c700b5 #b000ff (backgrounds are its purple, darkened)
+			Bg:        Color{0x16, 0x0a, 0x20, 0xff},
+			Panel:     Color{0x22, 0x10, 0x2f, 0xff},
+			Tile:      Color{0x2d, 0x13, 0x40, 0xff},
+			TileSel:   Color{0x4b, 0x1a, 0x6b, 0xff},
+			Text:      Color{0xfd, 0xf0, 0xf6, 0xff},
+			Dim:       Color{0xb8, 0x9c, 0xc8, 0xff},
+			Accent:    Color{0xff, 0x29, 0x75, 0xff},
+			Wall:      Color{0x16, 0x0a, 0x20, 0xff},
+			WallTop:   Color{0x16, 0x0a, 0x20, 0xff},
+			Plank:     Color{0x5c, 0x0a, 0x54, 0xff},
+			PlankEdge: Color{0xc7, 0x00, 0xb5, 0xff},
 		},
 		Tiles: Tiles{TileW: 200, TileH: 150, Gap: 16},
 		Shelf: Shelf{BoxW: 150, BoxH: 210, SpineW: 34, Gap: 8, PlankH: 22, Lift: 18, RowGap: 18, DecorW: 110},
-		Back:  Back{Fit: "cover"},
+		Back:  Back{Fit: "cover", GameArt: []string{"fanart", "screenshot"}, Dim: 0.55},
 		Count: Count{Format: "{shown} / {total}", Position: "search"},
 		Box:   Box{Flip: true, Zoom: 1.06, Launch: "open", LaunchTime: 1.6, Media: "auto"},
 		Ring: Ring{Spacing: 22, Radius: 600, Reflection: 0.3, Art: "box3d", Boxes: "solid",
 			Orientation: "horizontal", Position: "center"},
 		Pane: Pane{Position: PaneRight, Size: 0.33, Sections: slices.Clone(PaneSections), TitleSz: 24, TextSz: 15, // clone: toml decodes into it in place
-			Fill: true, Radius: 16, Shadow: 0.6, Art: PaneArt{Height: 0.4, Fit: "contain", Radius: 10}},
-		Systems: Systems{Layout: "list", Show: []string{"image", "label", "count"}, Image: "systems/{system}.png",
+			Fill: true, Radius: 16, Shadow: 0.6, Art: PaneArt{Height: 0.7, Fit: "contain", Radius: 10}},
+		Systems: Systems{Layout: "list", Show: []string{"image", "label", "count"}, Image: "machines/{system}.png",
 			ItemW: 260, ItemH: 200, Gap: 20, Cards: true},
 	}
 }
 
 //go:embed builtin
 var builtin embed.FS
+
+// shared holds pictures of each system any theme can name: logos/, controllers/ and machines/
+// <system>.png (from ScreenScraper). A theme's own file at the same path wins.
+//
+//go:embed systems
+var shared embed.FS
+
+var sharedFiles, _ = fs.Sub(shared, "systems")
 
 // List returns built-in theme names, then every folder under dirs holding a theme.toml.
 func List(dirs []string) []string {
@@ -333,42 +351,51 @@ func List(dirs []string) []string {
 // window of shape aspect (see Nearest). A theme naming a library theme is decoded over it.
 func Load(name string, dirs []string, aspect string) (Theme, error) {
 	t := Default()
-	b, dir, where, err := find(name, dirs)
+	b, files, where, err := find(name, dirs)
 	if err != nil {
 		return t, err
 	}
 	var head struct{ Library string }
 	toml.Decode(string(b), &head) // errors show up in the full decode below
 	if head.Library != "" && head.Library != name {
-		lb, ldir, lwhere, err := find(head.Library, dirs)
+		lb, lfiles, lwhere, err := find(head.Library, dirs)
 		if err != nil {
 			return Default(), fmt.Errorf("%s/theme.toml: library %w", where, err)
 		}
 		if err := decode(&t, lb, lwhere, aspect); err != nil {
 			return Default(), err
 		}
-		t.LibDir = ldir
+		t.libFiles = lfiles
 	}
-	t.Dir = dir
+	t.files = files
 	return t, decode(&t, b, where, aspect)
 }
 
-// find reads theme name's theme.toml: its bytes, folder ("" if built in) and a name for errors.
-func find(name string, dirs []string) (b []byte, dir, where string, err error) {
+// defaultTOML is what the default theme sets for itself only: Default is every theme's start.
+const defaultTOML = "layout = \"list\"\n[systems]\nlayout = \"grid\"\nlogo = true\n"
+
+// find reads theme name's theme.toml: its bytes, folder (nil for default) and a name for errors.
+func find(name string, dirs []string) (b []byte, files fs.FS, where string, err error) {
 	if name == "" || name == "default" {
-		return nil, "", "default", nil
+		return []byte(defaultTOML), nil, "default", nil
 	}
 	for _, d := range dirs {
 		dir := filepath.Join(d, name)
 		if b, err := os.ReadFile(filepath.Join(dir, "theme.toml")); err == nil {
-			return b, dir, dir, nil
+			return b, diskFS(dir), dir, nil
 		}
 	}
 	if b, err = builtin.ReadFile("builtin/" + name + "/theme.toml"); err != nil {
-		return nil, "", "", fmt.Errorf("theme %q not found", name)
+		return nil, nil, "", fmt.Errorf("theme %q not found", name)
 	}
-	return b, "", "built-in " + name, nil
+	files, _ = fs.Sub(builtin, "builtin/"+name) // name is a valid path: the read above worked
+	return b, files, "built-in " + name, nil
 }
+
+// diskFS is a theme folder on disk. Unlike os.DirFS it lets theme paths climb out with ../.
+type diskFS string
+
+func (d diskFS) Open(p string) (fs.File, error) { return os.Open(filepath.Join(string(d), p)) }
 
 func decode(t *Theme, b []byte, where, aspect string) error {
 	t.Aspect = nil // tables are tied to this file's metadata
@@ -426,14 +453,17 @@ func decode(t *Theme, b []byte, where, aspect string) error {
 		return fmt.Errorf("%s/theme.toml: carousel spacing must be 5..90 degrees and radius above 0", where)
 	}
 	switch t.Pane.Position {
-	case PaneRight, PaneLeft, PaneBottom, PaneNone:
+	case PaneRight, PaneLeft, PaneBottom, PaneTop, PaneNone:
 	default:
-		return fmt.Errorf("%s/theme.toml: pane position must be right, left, bottom or none, not %q", where, t.Pane.Position)
+		return fmt.Errorf("%s/theme.toml: pane position must be right, left, bottom, top or none, not %q", where, t.Pane.Position)
 	}
-	for _, s := range t.Pane.Sections {
+	for _, s := range slices.Concat(append([][]string{t.Pane.Sections}, t.Pane.Columns...)...) {
 		if !slices.Contains(PaneSections, s) {
 			return fmt.Errorf("%s/theme.toml: unknown pane section %q (use %v)", where, s, PaneSections)
 		}
+	}
+	if !slices.Contains(Captions, t.CaptionAs) {
+		return fmt.Errorf("%s/theme.toml: caption must be one of %v, not %q", where, Captions, t.CaptionAs)
 	}
 	if t.Shelf.DecorW <= 0 || t.Shelf.RowGap < 0 {
 		return fmt.Errorf("%s/theme.toml: shelf decor_width must be above 0 and row_gap 0 or more", where)
@@ -459,19 +489,15 @@ func decode(t *Theme, b []byte, where, aspect string) error {
 	return nil
 }
 
-// Asset resolves a path named in theme.toml: in the theme's folder, else in its library
-// theme's; "" if unset or both are built in.
-func (t Theme) Asset(p string) string {
-	if p == "" {
-		return ""
-	}
-	if t.LibDir != "" {
-		if _, err := os.Stat(filepath.Join(t.Dir, p)); t.Dir == "" || err != nil {
-			return filepath.Join(t.LibDir, p)
+// ReadFile reads a file named in theme.toml from the theme's folder, else its library theme's,
+// else the shared system pictures. An unset or missing file gives an error matching fs.ErrNotExist.
+func (t Theme) ReadFile(p string) ([]byte, error) {
+	for _, f := range []fs.FS{t.files, t.libFiles, sharedFiles} {
+		if f != nil && p != "" {
+			if b, err := fs.ReadFile(f, p); !errors.Is(err, fs.ErrNotExist) {
+				return b, err
+			}
 		}
 	}
-	if t.Dir == "" {
-		return ""
-	}
-	return filepath.Join(t.Dir, p)
+	return nil, fs.ErrNotExist
 }

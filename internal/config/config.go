@@ -20,6 +20,8 @@ type Config struct {
 	// Emulators picks how each system (by folder name: "snes", "psx") plays: "" = auto,
 	// "standalone" = its program, or a RetroArch core by name ("snes9x") or path.
 	Emulators map[string]string `toml:"emulators"`
+	// GameEmulators picks another for single games (by id, as `pufflauncher list` shows them).
+	GameEmulators map[string]string `toml:"game_emulators"`
 	// Programs are the standalone emulators per system ("dos" = dosbox; empty = auto-detect).
 	// ScummVM's is the scummvm setting above.
 	Programs map[string]string `toml:"programs"`
@@ -31,7 +33,7 @@ type Config struct {
 	Theme         string `toml:"theme"` // theme folder name; "default" is built in
 	// SystemThemes picks another theme for a system (by folder name: "psx"); the rest use Theme.
 	SystemThemes   map[string]string `toml:"system_themes"`
-	Zoom           float64           `toml:"zoom"`            // 0..1 size of the games in a library (1 = three to a row); below 0 = the theme's
+	Zoom           float64           `toml:"zoom"`            // 0..1 size of the games in a library (1 = three to a row, two where the theme fits fewer); below 0 = the theme's
 	Fullscreen     bool              `toml:"fullscreen"`      // start the app fullscreen
 	PlayFullscreen bool              `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
 	Mute           bool              `toml:"mute"`            // no UI sounds or video sound; also keeps the audio device closed
@@ -63,7 +65,7 @@ type Scrapers struct {
 // Load reads <dir>/config.toml. A missing file gives defaults; existed reports which.
 func Load(dir string) (c *Config, existed bool, err error) {
 	c = &Config{Theme: "default", Zoom: -1, PlayFullscreen: true, Scrapers: Scrapers{Spines: true, Extras: []string{"box3d", "mix"}, Order: NormOrder(nil)},
-		Emulators: map[string]string{}, Programs: map[string]string{}, path: filepath.Join(dir, "config.toml")}
+		Emulators: map[string]string{}, GameEmulators: map[string]string{}, Programs: map[string]string{}, path: filepath.Join(dir, "config.toml")}
 	b, err := os.ReadFile(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c, false, nil
@@ -84,6 +86,9 @@ func (c *Config) migrate() {
 	if c.Emulators == nil { // the file had no [emulators] table
 		c.Emulators = map[string]string{}
 	}
+	if c.GameEmulators == nil {
+		c.GameEmulators = map[string]string{}
+	}
 	if c.Programs == nil {
 		c.Programs = map[string]string{}
 	}
@@ -97,6 +102,15 @@ func (c *Config) migrate() {
 		c.Programs["dos"] = c.DOSBox
 	}
 	c.Runner, c.RetroArchCore, c.SNESCore, c.DOSBox = "", "", "", ""
+	// the built-in Carousel theme became Pufftheme
+	if c.Theme == "carousel" {
+		c.Theme = "pufftheme"
+	}
+	for sys, th := range c.SystemThemes {
+		if th == "carousel" {
+			c.SystemThemes[sys] = "pufftheme"
+		}
+	}
 }
 
 // ProviderNames are the scrapers pufflauncher knows, in their default order (free first).

@@ -65,15 +65,15 @@ func (p *preview) pause(on bool) {
 // previewDelay, and stops it when the selection moves, a game starts or settings open.
 // Caller holds a.mu.
 func (a *app) updatePreview() {
-	id := ""
-	if a.opened && len(a.shown) > 0 && !a.busy.Load() && !a.menu.open && a.paneArt() {
+	id, now := "", a.galVideo() // the media viewer plays it at once, and holds it while showing a picture
+	if a.opened && len(a.shown) > 0 && !a.busy.Load() && !a.menu.open && (now || a.gal == nil && a.paneArt()) {
 		id = a.gameAt(a.shown[a.sel]).ID
 	}
 	if id != a.focusID {
 		a.focusID, a.focusAt = id, time.Now()
 		a.stopPreview()
 	}
-	if id == "" || a.pv != nil || time.Since(a.focusAt) < previewDelay || !haveFFmpeg() {
+	if id == "" || a.pv != nil || !now && time.Since(a.focusAt) < previewDelay || !haveFFmpeg() {
 		return
 	}
 	if v := a.infoFor(a.gameAt(a.shown[a.sel])).video; v != "" {
@@ -158,6 +158,8 @@ func (p *preview) run(ctx context.Context, path string, sound bool) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, FFmpeg, args...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr // why ffmpeg stopped, for the log
 	if aw != nil {
 		cmd.ExtraFiles = []*os.File{aw}
 	}
@@ -210,7 +212,8 @@ func (p *preview) run(ctx context.Context, path string, sound bool) {
 		}
 		if _, err := io.ReadFull(r, buf); err != nil {
 			if ctx.Err() == nil {
-				slog.Warn("video preview ended", "path", path, "err", err)
+				cmd.Wait() // so stderr is complete; the deferred Wait then just returns
+				slog.Warn("video preview ended", "path", path, "err", err, "ffmpeg", strings.TrimSpace(stderr.String()))
 			}
 			return
 		}

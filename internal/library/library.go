@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -519,9 +520,51 @@ func Title(name string) string {
 	return strings.Join(strings.Fields(name), " ")
 }
 
-// MediaFolder is where g's downloaded media lives inside a media folder, laid out like the
-// game folders: <system>/<game>, the game named without its version tags ("(USA)", "[T-En]"),
-// so the versions of a game share one folder ("snes/Super Mario World").
+// MediaKinds are the folders of a media folder, by kind of media: <system>/<folder>/<MediaName>.<ext>,
+// as ES-DE lays out its downloaded_media (so either can use the other's). ES-DE's own: covers to
+// marquees (its "marquees" are logos), manuals, videos; the rest only pufflauncher uses.
+var MediaKinds = map[string]string{
+	"cover": "covers", "back": "backcovers", "box3d": "3dboxes", "disc": "physicalmedia", "logo": "marquees",
+	"screenshot": "screenshots", "titlescreen": "titlescreens", "fanart": "fanart", "mix": "miximages",
+	"manual": "manuals", "video": "videos",
+	"spine": "spines", "texture": "boxtextures", "marquee": "screenmarquees", "flyer": "flyers", "bezel": "bezels", "info": "info",
+}
+
+// MediaFile is where g's media of kind (see MediaKinds) is in media folder dir, without the extension.
+func MediaFile(dir string, g Game, kind string) string {
+	return filepath.Join(dir, g.Sys(), MediaKinds[kind], filepath.FromSlash(MediaName(g)))
+}
+
+// SystemPath is g's path inside its system folder, slash-separated ("RPG/Game (USA).chd"; a
+// folder named like a ROM is the folder, "Game.m3u"), as ES-DE's gamelist.xml has it. A game
+// in no <system> folder is its base name; a ScummVM target, its id.
+func SystemPath(g Game) string {
+	if g.Source == FromTarget || g.Path == "" {
+		return cmp.Or(g.Path, g.ID)
+	}
+	p := filepath.ToSlash(g.Path)
+	if d := path.Dir(p); path.Base(d) == path.Base(p) {
+		p = d
+	}
+	if i := strings.LastIndex(p, "/"+g.Sys()+"/"); i >= 0 {
+		return p[i+len(g.Sys())+2:]
+	}
+	return path.Base(p)
+}
+
+// MediaName names g's media files, as ES-DE does: SystemPath without a file's extension (a
+// folder keeps its whole name). Each version of a game has its own.
+func MediaName(g Game) string {
+	p, full := SystemPath(g), filepath.ToSlash(g.Path)
+	if g.Source == FromTarget || g.Source == FromDir && !hasExt(p, scummvmFiles) || path.Base(path.Dir(full)) == path.Base(full) {
+		return p
+	}
+	return strings.TrimSuffix(p, path.Ext(p))
+}
+
+// MediaFolder is where older versions kept a game's media inside a media folder:
+// <system>/<game>, the game named without its version tags ("(USA)", "[T-En]"), so the
+// versions of a game shared one folder ("snes/Super Mario World"). See scrape.Migrate.
 func MediaFolder(g Game) string {
 	name := strings.Trim(unsafeName.ReplaceAllString(Title(g.Name), "-"), " .-")
 	if name == "" {
@@ -530,7 +573,7 @@ func MediaFolder(g Game) string {
 	return filepath.Join(g.Sys(), name)
 }
 
-// ArtKey names a game's downloaded media. Versions of one game share it, so they share
+// ArtKey named a game's media in the oldest, flat layout (see scrape.Migrate). Versions of one game share it, so they share
 // one cover, spine, manual, video and info file: "The Dig (Spanish)" and "Dig, The"
 // are both "dig". Other systems get a prefix ("snes-aladdin"), so the SNES and DOS
 // Aladdin keep their own art.

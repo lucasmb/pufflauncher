@@ -2,8 +2,12 @@ package ui
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"hash/fnv"
 	"image"
+	"io/fs"
+	"log/slog"
 	"math"
 	"path/filepath"
 	"slices"
@@ -25,14 +29,16 @@ import (
 type boxArt struct {
 	cover, spine       *ebiten.Image // real art, nil if none
 	ring               *ebiten.Image // the carousel's own art kind (3D box, logo, marquee), if the theme wants one
-	bg                 *ebiten.Image // background art, loaded only for themes with [background] game_art
+	bg                 *ebiten.Image // background art, likewise (loadExtras), for themes with [background] game_art
 	genCover, genSpine *ebiten.Image // generated fallback
 	genLabel           *ebiten.Image // generated stand-in for a missing logo / marquee
 	back, disc         *ebiten.Image // box back and disc art, loaded only for the selected game (loadExtras)
 	tex, mix           *ebiten.Image // full box wrap (back | spine | front) and mix image, likewise
 	shot               *ebiten.Image // screenshot, likewise: the info pane's art when there is no mix image
+	logo               *ebiten.Image // logo, else marquee, likewise: the caption's and the pane title's (themes asking for it)
 	genBack, genDisc   *ebiten.Image
 	extrasAsked        bool
+	neo                bool          // an fbneo set that is a Neo Geo cartridge, known with the extras
 	extrasDone         bool          // the loadExtras result is in, found or not
 	used               atomic.Uint64 // tick it was last asked for, so loads for boxes scrolled away are skipped
 	bytes              int           // GPU memory held, for the cache budget
@@ -43,16 +49,18 @@ type artResult struct {
 	id           string
 	b            *boxArt
 	stale        bool // scrolled out of view before its turn: nothing was loaded
-	extras       bool // a loadExtras result: only back and disc are set
+	extras       bool // a loadExtras result: cover, spine and ring are not set
+	neo          bool
 	cover, spine image.Image
 	ring, bg     image.Image
 	back, disc   image.Image
 	tex, mix     image.Image
-	shot         image.Image
+	shot, logo   image.Image
+	big          image.Image // list layout: the selected game's cover at box size, for the pane (rows hold a small one)
 }
 
 func (b *boxArt) images() []*ebiten.Image {
-	return []*ebiten.Image{b.cover, b.spine, b.ring, b.bg, b.genCover, b.genSpine, b.genLabel, b.back, b.disc, b.genBack, b.genDisc, b.tex, b.mix, b.shot}
+	return []*ebiten.Image{b.cover, b.spine, b.ring, b.bg, b.genCover, b.genSpine, b.genLabel, b.back, b.disc, b.genBack, b.genDisc, b.tex, b.mix, b.shot, b.logo}
 }
 
 // thumbDir is where shrunk copies of big art are kept, see art.Thumb.
@@ -66,8 +74,9 @@ func (a *app) artDirs() []string {
 // mediaDir is where downloaded media goes, see scrape.Dir.
 func (a *app) mediaDir() string { return scrape.Dir(a.cfg, a.lib.CacheDir) }
 
-// loadExtras starts loading g's back, disc, box texture and mix art, which only the selected
-// game shows (flipped over, in the info pane, or when it starts). Caller holds a.mu.
+// loadExtras starts loading g's back, disc, box texture, mix and background art, which only the
+// selected game shows (flipped over, in the info pane, behind the games, or when it starts).
+// Caller holds a.mu.
 func (a *app) loadExtras(g library.Game) {
 	b := a.artFor(g)
 	if b.extrasAsked {
@@ -75,19 +84,46 @@ func (a *app) loadExtras(g library.Game) {
 	}
 	b.extrasAsked = true
 	dirs, gen, maxH, thumbs := a.artDirs(), a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK), a.thumbDir()
+	bgKinds, bgH, list := a.th.Back.GameArt, a.h, a.list()
 	go func() {
 		artSem <- struct{}{}
 		defer func() { <-artSem }()
-		r := artResult{gen: gen, id: g.ID, b: b, extras: true}
+		r := artResult{gen: gen, id: g.ID, b: b, extras: true, neo: g.Sys() == "fbneo" && library.NeoGeo(g.Path)}
 		for _, k := range []struct {
 			kind string
 			img  *image.Image
-		}{{"back", &r.back}, {"disc", &r.disc}, {"texture", &r.tex}, {"mix", &r.mix}, {"screenshot", &r.shot}} {
+		}{{"back", &r.back}, {"disc", &r.disc}, {"texture", &r.tex}, {"mix", &r.mix}, {"screenshot", &r.shot}, {"logo", &r.logo}, {"marquee", &r.logo}} {
 			for _, d := range dirs {
+				if *k.img != nil { // the logo was found: no marquee
+					break
+				}
 				if p := scrape.Media(d, g, k.kind); p != "" {
 					*k.img, _ = art.Thumb(p, maxH, thumbs) // unreadable art falls back to generated
 					break
 				}
+			}
+		}
+		if list {
+			if c, _ := art.Find(g, dirs); c != "" {
+				r.big, _ = art.Thumb(c, maxH, thumbs)
+			}
+		}
+		for _, k := range bgKinds { // the first kind of art this game has
+			p := ""
+			if k == "cover" {
+				p, _ = art.Find(g, dirs)
+			}
+			for _, d := range dirs {
+				if p != "" || k == "cover" {
+					break
+				}
+				p = scrape.Media(d, g, k)
+			}
+			if p != "" {
+				r.bg, _ = art.Thumb(p, bgH, thumbs)
+			}
+			if r.bg != nil { // unreadable art: try the next kind
+				break
 			}
 		}
 		a.artCh <- r // even with nothing found: the pane waits for it before showing the cover
@@ -110,12 +146,15 @@ func (a *app) artFor(g library.Game) *boxArt {
 	b.used.Store(a.now.Load())
 	a.arts[g.ID] = b
 	dirs := a.artDirs()
-	gen, maxH := a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK)
+	gen, maxH, list := a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK), a.list()
+	if list { // the list draws a small square per row: decoding box-sized art made scrolling slow on phones
+		maxH = int(a.px(a.th.FontSize * 3 * 2.6)) // rowH at full zoom (boxK 3): zooming doesn't reload art
+	}
 	ringKind := ""
 	if a.th.Layout == theme.Carousel && a.th.Ring.Art != "cover" {
 		ringKind = a.th.Ring.Art
 	}
-	bgKinds, bgH, thumbs := a.th.Back.GameArt, a.h, a.thumbDir()
+	thumbs := a.thumbDir()
 	go func() {
 		artSem <- struct{}{}
 		defer func() { <-artSem }()
@@ -129,7 +168,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 		if c != "" {
 			r.cover, _ = art.Thumb(c, maxH, thumbs) // unreadable art falls back to generated
 		}
-		if s != "" {
+		if s != "" && !list { // the list draws no spines
 			if img, err := art.Thumb(s, maxH, thumbs); err == nil {
 				r.spine = upright(img)
 			}
@@ -142,23 +181,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 				}
 			}
 		}
-		for _, k := range bgKinds { // the first kind of art this game has
-			p := ""
-			if k == "cover" {
-				p = c
-			} else {
-				for _, d := range dirs {
-					if p = scrape.Media(d, g, k); p != "" {
-						break
-					}
-				}
-			}
-			if p != "" {
-				r.bg, _ = art.Thumb(p, bgH, thumbs)
-				break
-			}
-		}
-		if r.cover != nil || r.spine != nil || r.ring != nil || r.bg != nil {
+		if r.cover != nil || r.spine != nil || r.ring != nil {
 			a.artCh <- r
 		}
 	}()
@@ -188,7 +211,24 @@ func (a *app) drainArt() {
 			}
 			if r.extras {
 				b.back, b.disc = a.upload(b, r.back), a.upload(b, r.disc)
-				b.tex, b.mix, b.shot = a.upload(b, r.tex), a.upload(b, r.mix), a.upload(b, r.shot)
+				b.tex, b.mix, b.shot, b.logo = a.upload(b, r.tex), a.upload(b, r.mix), a.upload(b, r.shot), a.upload(b, r.logo)
+				b.bg = a.upload(b, r.bg)
+				if r.big != nil {
+					if b.cover != nil {
+						sz := b.cover.Bounds().Size()
+						b.bytes -= sz.X * sz.Y * 4
+						a.artBytes -= sz.X * sz.Y * 4
+						b.cover.Deallocate()
+					}
+					b.cover = a.upload(b, r.big)
+				}
+				if b.neo = r.neo; r.neo && b.genDisc != nil { // drawn as something else before this was known
+					sz := b.genDisc.Bounds().Size()
+					b.bytes -= sz.X * sz.Y * 4
+					a.artBytes -= sz.X * sz.Y * 4
+					b.genDisc.Deallocate()
+					b.genDisc = nil
+				}
 				b.extrasDone = true
 				continue
 			}
@@ -196,8 +236,11 @@ func (a *app) drainArt() {
 				a.dropArt(r.id) // load again when it is drawn next
 				continue
 			}
-			b.cover, b.spine = a.upload(b, r.cover), a.upload(b, r.spine)
-			b.ring, b.bg = a.upload(b, r.ring), a.upload(b, r.bg)
+			if b.cover == nil { // else the list's big cover (loadExtras) came in first
+				b.cover = a.upload(b, r.cover)
+			}
+			b.spine = a.upload(b, r.spine)
+			b.ring = a.upload(b, r.ring)
 		default:
 			a.evictArt()
 			return
@@ -252,6 +295,30 @@ func (a *app) dropArt(id string) {
 	}
 	a.artBytes -= b.bytes
 	delete(a.arts, id)
+}
+
+// migrateMedia moves the media folder's media out of older versions' layouts, in the
+// background, holding scraping off meanwhile (see scrape.Migrate). Caller holds a.mu.
+func (a *app) migrateMedia() {
+	if !a.scraping.CompareAndSwap(false, true) {
+		return
+	}
+	dir, games := a.mediaDir(), slices.Clone(a.lib.Games)
+	go func() {
+		defer a.scraping.Store(false)
+		r, err := scrape.Migrate(dir, games, false)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) { // no media folder yet: nothing to move
+			slog.Warn("migrate media", "dir", dir, "err", err)
+		}
+		if r.Moved == 0 {
+			return
+		}
+		slog.Info("media migrated", "dir", dir, "moved", r.Moved, "shared", r.Shared, "bytes", r.Bytes, "kept", r.Kept)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.resetArt()
+		a.status = fmt.Sprintf("Moved %d media files into the <system>/<kind>/ folders of %s", r.Moved, dir)
+	}()
 }
 
 // resetArt drops all images so they are reloaded at the current theme's size.

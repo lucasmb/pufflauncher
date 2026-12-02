@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -63,6 +64,7 @@ var actions = []action{
 	{"info", "Full info (item view)", keys{ebiten.KeyF1}, pads{ebiten.StandardGamepadButtonFrontBottomRight}},
 	{"manual", "Open manual", keys{ebiten.KeyF2}, pads{ebiten.StandardGamepadButtonRightTop}},
 	{"video", "Open video", keys{ebiten.KeyF3}, pads{ebiten.StandardGamepadButtonCenterLeft}},
+	{"media", "Browse media", keys{ebiten.KeyInsert}, pads{ebiten.StandardGamepadButtonRightStick}},
 	{"pause", "Pause video preview", keys{ebiten.KeyF8}, pads{ebiten.StandardGamepadButtonLeftStick}},
 	{"flip", "Flip box", keys{ebiten.KeyF4}, pads{ebiten.StandardGamepadButtonRightLeft}},
 	{"rescan", "Rescan folders", keys{ebiten.KeyF5}, nil},
@@ -88,7 +90,7 @@ func defaultBinds() map[string]action {
 // padNames name the standard gamepad buttons, in ebiten's order, as "Pad <name>" in config.toml.
 var padNames = []string{"A", "B", "X", "Y", "L1", "R1", "L2", "R2", "Select", "Start", "L3", "R3", "Up", "Down", "Left", "Right", "Home"}
 
-// names are a's controls as written in config.toml and shown in settings: "F1", "Pad R2".
+// names are a's controls as written in config.toml: "F1", "Pad R2".
 func (a action) names() []string {
 	var out []string
 	for _, k := range a.keys {
@@ -100,9 +102,81 @@ func (a action) names() []string {
 	return out
 }
 
-// hint is how the help line names an action's controls: "F1/R2".
-func hint(name string) string {
-	return strings.TrimPrefix(strings.ReplaceAll("/"+strings.Join(binds[name].names(), "/"), "/Pad ", "/"), "/")
+// shownKeys and shownPad are a's controls as the UI shows them: icons, or the names of keys without one.
+func (a action) shownKeys() (out []string) {
+	for _, k := range a.keys {
+		s := k.String()
+		if r, ok := keyIcons[k]; ok {
+			s = string(r)
+		}
+		out = append(out, s)
+	}
+	return slices.Compact(out) // both Enters look the same
+}
+
+func (a action) shownPad() (out []string) {
+	for _, b := range a.pad {
+		out = append(out, string(padIcons[b]))
+	}
+	return out
+}
+
+// onPad: the legends show gamepad buttons, not keys. See watchPads.
+var onPad bool
+
+// hint is how the legends show the controls of the named actions; "" when the gamepad (or
+// the keyboard, whichever they are for) has none.
+func hint(names ...string) string {
+	var out []string
+	for _, n := range names {
+		if onPad {
+			out = append(out, binds[n].shownPad()...)
+		} else {
+			out = append(out, binds[n].shownKeys()...)
+		}
+	}
+	return strings.Join(out, "/")
+}
+
+// moves is how the legends show moving around.
+func moves() string {
+	if onPad {
+		return padAll
+	}
+	return keyArrows
+}
+
+// tip is an entry of a help line: its controls, the mouse's way ("" = none) and what it does.
+type tip struct{ ctl, mouse, does string }
+
+// helpLine joins the tips that the gamepad, or else the keyboard and mouse, can do.
+func helpLine(tips ...tip) string {
+	var out []string
+	for _, t := range tips {
+		how := t.ctl
+		if t.mouse != "" && !onPad {
+			how = strings.TrimPrefix(how+"/"+t.mouse, "/")
+		}
+		if how != "" {
+			out = append(out, how+": "+t.does)
+		}
+	}
+	return strings.Join(out, "   ")
+}
+
+// hintKeys are the keys settings hints name: whole words, as a hint may hold "Nintendo Entertainment System".
+var hintKeys = regexp.MustCompile(`\b(Enter|Esc|Tab|Delete|Del)\b|←→|↑↓`)
+
+// legend puts the icons of the gamepad's buttons, or the keyboard's keys, in place of the keys
+// named in a settings hint.
+func legend(s string) string {
+	del, lr, ud := string(keyIcons[ebiten.KeyDelete]), "⏴⏵", "⏶⏷"
+	if onPad {
+		del, lr, ud = string(padIcons[ebiten.StandardGamepadButtonRightLeft]), padLR, padUD // Delete's is fixed, see readNav
+		s = strings.NewReplacer("/right-click", "", " or click the bar", "", "E: type the path   ", "").Replace(s)
+	}
+	icons := map[string]string{"Enter": hint("ok"), "Esc": hint("back"), "Tab": hint("menu"), "Delete": del, "Del": del, "←→": lr, "↑↓": ud}
+	return hintKeys.ReplaceAllStringFunc(s, func(k string) string { return icons[k] })
 }
 
 // applyControls sets binds from config.toml's [controls] (action -> names); an unknown action
@@ -262,16 +336,24 @@ var padWarned = map[ebiten.GamepadID]bool{} // unmapped pads already told about,
 
 // watchPads logs each controller as it connects, and when one without a mapping presses
 // a button (so its buttons do nothing) says how to add one. Mice and other devices that
-// only look like pads never press one, so they stay quiet. Caller holds a.mu.
+// only look like pads never press one, so they stay quiet. The legends are for the gamepad
+// while one is connected, and always on handhelds. Caller holds a.mu.
 func (a *app) watchPads() {
+	onPad = TouchBar
 	for _, id := range inpututil.AppendJustConnectedGamepadIDs(nil) {
 		slog.Info("controller connected", "name", ebiten.GamepadName(id), "sdl_id", ebiten.GamepadSDLID(id),
 			"mapped", ebiten.IsStandardGamepadLayoutAvailable(id))
 	}
 	for _, id := range ebiten.AppendGamepadIDs(nil) {
 		name := strings.ToLower(ebiten.GamepadName(id))
-		if ebiten.IsStandardGamepadLayoutAvailable(id) || padWarned[id] || len(inpututil.AppendJustPressedGamepadButtons(id, nil)) == 0 ||
-			strings.Contains(name, "mouse") || strings.Contains(name, "keyboard") || strings.Contains(name, "touch") {
+		if strings.Contains(name, "mouse") || strings.Contains(name, "keyboard") || strings.Contains(name, "touch") {
+			continue
+		}
+		if ebiten.IsStandardGamepadLayoutAvailable(id) {
+			onPad = true
+			continue
+		}
+		if padWarned[id] || len(inpututil.AppendJustPressedGamepadButtons(id, nil)) == 0 {
 			continue
 		}
 		padWarned[id] = true
@@ -285,19 +367,21 @@ func (a *app) watchPads() {
 func (a *app) wheelSteps() (x, y int) {
 	wx, wy := ebiten.Wheel()
 	if touch.moved && (touch.dragX != 0 || touch.dragY != 0) { // a finger drag scrolls by what it moves over
-		ring := a.opened && !a.menu.open && a.carousel()
+		pane := !a.menu.open && a.opened && a.paneMax > 0 && a.inPane(cursorPos())
+		ring := a.opened && !a.menu.open && a.carousel() && !pane // up and down over the pane scroll its text, even over a sideways ring
+		sysRing := !a.opened && !a.menu.open && a.sysLayout() == "carousel"
 		d := a.px(60)
 		switch {
 		case a.menu.open:
 			d = a.menuGeom().lineH
-		case a.opened && a.paneMax > 0 && a.inPane(cursorPos()): // the pane's text, a line at a time
+		case pane: // the pane's text, a line at a time
 			d = a.px(a.th.Pane.TextSz * 1.5)
-		case ring && a.carSlot > 0:
+		case (ring || sysRing) && a.carSlot > 0:
 			d = a.carSlot
 		case a.opened && !ring:
 			d = a.rowH()
 		}
-		if ring && a.th.Ring.Orientation != "vertical" {
+		if ring && a.th.Ring.Orientation == "horizontal" || sysRing {
 			wx -= float64(touch.dragX) / d
 		} else {
 			wy += float64(touch.dragY) / d

@@ -30,7 +30,9 @@ type LaunchOpts struct {
 	// the core ignores them and keeps its own saves.
 	RetroArch, Core string
 	// Program is the standalone emulator for DOS (dosbox) and ROM systems; ScummVM's is bin.
+	// Args go before the game file (a known app's, see Apps).
 	Program string
+	Args    []string
 }
 
 // CoreRunner, when set, plays every system with a RetroArch core named, not found, through
@@ -46,19 +48,23 @@ var HostApps func(sys string) []string
 // Standalone is the config.toml `emulators` value that plays a system with its own program.
 const Standalone = "standalone"
 
-// Opts finds the programs a game of system sys needs, as config.toml's `emulators` and
-// `programs` set them. An empty (auto) choice is the standalone program for ScummVM and
+// Opts finds the programs game id of system sys needs, as config.toml's `game_emulators`,
+// else `emulators`, and `programs` set them. An empty (auto) choice is the standalone program for ScummVM and
 // DOS, and for ROM systems the best RetroArch core installed, else the standalone program.
-func Opts(c *config.Config, sys string) (o LaunchOpts, err error) {
+func Opts(c *config.Config, sys, id string) (o LaunchOpts, err error) {
 	s := SystemOf(sys)
-	choice := c.Emulators[sys]
+	choice := cmp.Or(c.GameEmulators[id], c.Emulators[sys])
 	if CoreRunner != "" {
 		o.RetroArch = CoreRunner
 		switch {
 		case HostApps != nil && slices.Contains(HostApps(sys), choice):
 			o.RetroArch, o.Program = "", choice
-		case choice != "" && choice != Standalone && !strings.ContainsAny(choice, `/\`):
+		case choice != "" && choice != Standalone && !strings.ContainsAny(choice, `/\`) && !isApp(sys, choice): // a desktop app name (config copied from a PC) is no core
 			o.Core = choice
+		// auto: for the systems standalone emulators are made for (Apps), an installed app,
+		// as the host can say which are installed but not which cores RetroArch has
+		case HostApps != nil && len(HostApps(sys)) > 0 && (len(Apps[sys]) > 0 || len(s.Cores) == 0):
+			o.RetroArch, o.Program = "", HostApps(sys)[0]
 		case len(s.Cores) > 0:
 			o.Core = s.Cores[0]
 		default:
@@ -72,7 +78,18 @@ func Opts(c *config.Config, sys string) (o LaunchOpts, err error) {
 			choice = Standalone
 		case len(scummvm.InstalledCores(s.Cores)) == 0 && c.Programs[sys] != "":
 			choice = Standalone
+		case len(scummvm.InstalledCores(s.Cores)) == 0:
+			if as := InstalledApps(sys); len(as) > 0 {
+				choice = as[0]
+			}
 		}
+	}
+	if app, ok := appOf(sys, choice); ok { // before cores: "Flycast" is not the flycast core, even on a case-insensitive disk
+		if o.Program = FindApp(app); o.Program == "" {
+			return o, fmt.Errorf("%s is not installed (or not on PATH): install it, or set %s's standalone program in settings", app.Name, s.Label)
+		}
+		o.Args = app.Args
+		return o, nil
 	}
 	if choice == Standalone {
 		switch sys {
@@ -83,12 +100,20 @@ func Opts(c *config.Config, sys string) (o LaunchOpts, err error) {
 			if o.Program = c.Programs[sys]; o.Program == "" {
 				err = fmt.Errorf("no standalone emulator for %s: set its program in settings, or pick a RetroArch core", s.Label)
 			}
+			o.Args = appArgs(sys, o.Program)
 		}
 		return o, err
 	}
 	switch {
 	case choice == "":
 		cs := scummvm.InstalledCores(s.Cores)
+		if len(cs) == 0 && len(s.Cores) == 0 {
+			var names []string
+			for _, a := range Apps[sys] {
+				names = append(names, a.Name)
+			}
+			return o, fmt.Errorf("no emulator for %s found: install %s, or set its standalone program in settings", s.Label, cmp.Or(strings.Join(names, " or "), "one"))
+		}
 		if len(cs) == 0 {
 			return o, fmt.Errorf("no RetroArch core for %s installed: install one of %s in RetroArch", s.Label, strings.Join(s.Cores, ", "))
 		}
@@ -111,7 +136,10 @@ func Opts(c *config.Config, sys string) (o LaunchOpts, err error) {
 func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(), error) {
 	noop := func() {}
 	if CoreRunner != "" && o.Program != "" { // a host app: it finds the game's files itself
-		content := g.Path
+		content, err := GameArg(g.Sys(), g.Path)
+		if err != nil {
+			return nil, nil, err
+		}
 		if g.Sys() == ScummVM {
 			if content = g.GameID; content == "" {
 				return nil, nil, fmt.Errorf("%s has no game id: add a .scummvm file naming it to its folder", g.Name)
@@ -150,7 +178,11 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, o.Extra...), noop, nil
 	case sys != ScummVM:
 		// No o.Extra: standalone emulators each spell "fullscreen" their own way.
-		return exec.Command(o.Program, g.Path), noop, nil
+		arg, err := GameArg(sys, g.Path)
+		if err != nil {
+			return nil, nil, err
+		}
+		return exec.Command(o.Program, append(slices.Clone(o.Args), arg)...), noop, nil
 	}
 	args := append(append([]string(nil), o.Extra...), g.Args...)
 	if g.Source == FromTarget {
@@ -216,6 +248,9 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 	ms, err := scummvm.Detect(bin, dir, true)
 	if err != nil || len(ms) == 0 {
 		cleanup()
+		if err != nil {
+			return nil, nil, err
+		}
 		return nil, nil, fmt.Errorf("no ScummVM game found inside %s", filepath.Base(g.Path))
 	}
 	m := ms[0]

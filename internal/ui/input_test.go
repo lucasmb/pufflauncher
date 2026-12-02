@@ -8,13 +8,34 @@ import (
 )
 
 func TestControls(t *testing.T) {
-	defer func() { binds = defaultBinds() }()
+	defer func() { binds, onPad = defaultBinds(), false }()
 	if err := applyControls(map[string][]string{"info": {"I", "Pad Y"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := binds["info"].names(); !slices.Equal(got, []string{"I", "Pad Y"}) || hint("info") != "I/Y" {
+	if got := binds["info"].names(); !slices.Equal(got, []string{"I", "Pad Y"}) || hint("info") != "I" || len(padIcons) != len(padNames) {
 		t.Fatalf("info: %v %q", got, hint("info"))
 	}
+	const menuHint = "Enter: open   Delete: clear   ←→: cycle   Esc/right-click: back"
+	if got := legend(menuHint); got != "␮: open   ␷: clear   ⏴⏵: cycle   ␯/right-click: back" {
+		t.Fatalf("menu hint: %q", got)
+	}
+	if s := "every Nintendo Entertainment System game"; legend(s) != s {
+		t.Fatalf("not a key: %q", legend(s))
+	}
+	line := func() string {
+		return helpLine(tip{hint("ok"), "double-click", "play"}, tip{hint("prevsys", "nextsys"), "", "system"}, tip{hint("rescan"), "", "rescan"})
+	}
+	if got := line(); got != "␮/double-click: play   ⑩/⑫: system   ⑤: rescan" {
+		t.Fatalf("help line: %q", got)
+	}
+	onPad = true
+	if got := legend(menuHint); got != "⇓: open   ⇐: clear   ↢: cycle   ⇒: back" {
+		t.Fatalf("gamepad menu hint: %q", got)
+	}
+	if got := line(); got != "⇓: play   ↲: system" || hint("info") != "⇑" { // rescan has no button
+		t.Fatalf("gamepad help line: %q", got)
+	}
+	onPad = false
 	if err := applyControls(map[string][]string{"info": {"Nope"}, "dance": {"F1"}}); err == nil || binds["info"].keys[0] != ebiten.KeyF1 {
 		t.Fatalf("bad names: %v, info %v", err, binds["info"].names())
 	}

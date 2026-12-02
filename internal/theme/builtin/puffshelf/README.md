@@ -3,8 +3,8 @@
 Wooden shelves of spines you can read, with decorations standing on them. Built on the built-in Retro
 Shelf theme (`library = "retro-shelf"`), so `theme.toml` only sets what differs.
 
-Pick it like any user theme: add the repo's `themes/` folder under **Settings → Extra theme folders**, or
-copy this folder into your themes folder.
+Built in: pick **puffshelf** under **Theme**. To change it, copy this folder into your themes folder; a copy
+there wins over the built-in.
 
 ```
 puffshelf/

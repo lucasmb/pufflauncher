@@ -1,0 +1,25 @@
+# Puff Banner: Pufftheme's ring of boxes under a band across the top of the window: the selected
+# game's story on the left, its logo, score and details in the middle, and its video, mix image
+# or screenshot on the right. Built on Pufftheme: only what differs is set here.
+name = "Puff Banner"
+library = "pufftheme"
+caption = "none"         # the band shows the game's logo: none under the ring
+
+[count]
+position = "status"      # the search bar only shows while typing
+
+[pane]
+position = "top"         # full width over the ring
+size = 0.4               # 40% of the window's height
+fill = true
+shadow = 0.5
+columns = [["system", "description"], ["title", "details"], ["art"]]
+title_logo = true        # the game's logo in place of its name, once downloaded
+
+[pane.art]
+height = 1               # the whole column
+fit = "contain"
+
+# A square window has no room for the band.
+[aspect."1:1".pane]
+position = "none"

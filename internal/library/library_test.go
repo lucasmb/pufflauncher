@@ -343,3 +343,28 @@ func TestESDESystems(t *testing.T) {
 		t.Fatalf("present: %s", got)
 	}
 }
+
+// Media is named as ES-DE names it: the ROM's path in its system folder, without the extension.
+func TestMediaName(t *testing.T) {
+	for _, c := range []struct {
+		g          Game
+		path, name string
+	}{
+		{Game{System: "psx", Source: FromROM, Path: "/sd/ROMS/psx/Alien Trilogy (USA).chd"}, "Alien Trilogy (USA).chd", "Alien Trilogy (USA)"},
+		{Game{System: "psx", Source: FromROM, Path: "/sd/ROMS/psx/FF8.m3u/FF8.m3u"}, "FF8.m3u", "FF8.m3u"},
+		{Game{System: "psx", Source: FromROM, Path: "/sd/ROMS/psx/RPG/Azure Dreams.chd"}, "RPG/Azure Dreams.chd", "RPG/Azure Dreams"},
+		{Game{System: ScummVM, Source: FromDir, Path: "/g/scummvm/Day of the Tentacle"}, "Day of the Tentacle", "Day of the Tentacle"},
+		{Game{System: ScummVM, Source: FromDir, Path: "/g/scummvm/sky.scummvm"}, "sky.scummvm", "sky"},
+		{Game{System: ScummVM, Source: FromTarget, Path: "monkey"}, "monkey", "monkey"},
+		{Game{System: DOS, Source: FromArchive, Path: "/g/dos/Doom.sqsh"}, "Doom.sqsh", "Doom"},
+		{Game{System: "snes", Source: FromROM, Path: "/elsewhere/Zelda.sfc"}, "Zelda.sfc", "Zelda"},
+	} {
+		if p, n := SystemPath(c.g), MediaName(c.g); p != c.path || n != c.name {
+			t.Errorf("%s: %q %q, want %q %q", c.g.Path, p, n, c.path, c.name)
+		}
+	}
+	g := Game{System: "psx", Source: FromROM, Path: "/sd/ROMS/psx/RPG/Azure Dreams.chd"}
+	if got := MediaFile("/m", g, "cover"); got != filepath.FromSlash("/m/psx/covers/RPG/Azure Dreams") {
+		t.Errorf("file %s", got)
+	}
+}

@@ -42,8 +42,12 @@ func TestFitShelf(t *testing.T) {
 
 // Full zoom puts three games on a row (or one row in the view, for tall narrow spines).
 func TestZoom(t *testing.T) {
-	for _, name := range []string{"default", "showcase", "retro-shelf"} {
+	for _, name := range []string{"grid", "showcase", "retro-shelf"} {
 		th, _ := theme.Load(name, nil, "")
+		if name == "grid" { // no built-in is a grid any more: the default theme laid out as one
+			th, _ = theme.Load("default", nil, "")
+			th.Layout = theme.Grid
+		}
 		a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{Games: make([]library.Game, 500)},
 			system: library.ScummVM, opened: true, cfg: &config.Config{Zoom: 1}}
 		a.fitShelf()
@@ -54,6 +58,30 @@ func TestZoom(t *testing.T) {
 		a.cfg.Zoom = -1 // the theme's own: none
 		if a.fitShelf(); a.boxK != 1 {
 			t.Fatalf("%s: boxK %v without zoom", name, a.boxK)
+		}
+	}
+}
+
+// Boxes grown to fill the shelves still fit once the sort groups' dividers stand on them too
+// (narrow spines grow; showcase's bigger boxes leave no room to).
+func TestFitShelfDividers(t *testing.T) {
+	for _, name := range []string{"showcase", "retro-shelf"} {
+		th, _ := theme.Load(name, nil, "")
+		th.Pane.Size = 0.33 // the room this was sized for, not the theme's current pane
+		var games []library.Game
+		for i := range 8 { // a divider before every game
+			n := string(rune('A'+i)) + "x"
+			games = append(games, library.Game{ID: n, Name: n, System: "snes"})
+		}
+		a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{Games: games}, system: "snes", opened: true, cfg: &config.Config{Zoom: -1}}
+		a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
+		a.refilter()
+		a.mu.Unlock()
+		a.fitShelf()
+		a.cols = a.computeCols()
+		rows := (a.nSlots() + a.cols - 1) / a.cols
+		if fits := float64(rows)*a.rowH() <= a.gridBottom()-a.gridTop(); a.boxK > 1 && !fits || name == "retro-shelf" && a.boxK <= 1 || a.nSlots() != 16 {
+			t.Fatalf("%s: boxK %v, %d places in %d rows of %v, view %v", name, a.boxK, a.nSlots(), rows, a.rowH(), a.gridBottom()-a.gridTop())
 		}
 	}
 }
@@ -149,6 +177,10 @@ func TestPaneShareAndSystemTheme(t *testing.T) {
 	if _, _, w, _, ok := a.sidePane(); !ok || w != 400 {
 		t.Fatalf("pane width %v ok %v", w, ok)
 	}
+	if a.th.Pane.Size = 0.45; !func() bool { _, _, w, _, ok := a.sidePane(); return ok && w == 720 }() { // past the old 40% limit
+		t.Fatal("no 45% pane")
+	}
+	a.th.Pane.Size = 0.25
 	if a.themeName() != "default" {
 		t.Fatal(a.themeName())
 	}
@@ -157,23 +189,47 @@ func TestPaneShareAndSystemTheme(t *testing.T) {
 	}
 }
 
-// On a landscape phone (2400×1080 at 2.75×) the theme's boxes don't fit a row: zoom still
-// changes their size, and every size fits a row in the view with three or more to it.
+// On a landscape phone (2400×1080 at 2.75×) the theme's boxes don't fit a row: at zoom 0 they
+// take the biggest size that fits one in the view, three or more to it, with the room around them
+// shrunk alike; zoom grows them from there towards two to a row.
 func TestZoomSmallScreen(t *testing.T) {
-	for _, name := range []string{"default", "showcase", "retro-shelf"} {
+	for _, name := range []string{"grid", "showcase", "retro-shelf"} {
 		for _, sys := range []string{library.ScummVM, library.SNES, "psx"} { // portrait, landscape and square boxes
 			th, _ := theme.Load(name, nil, "")
+			if name == "grid" {
+				th, _ = theme.Load("default", nil, "")
+				th.Layout = theme.Grid
+			}
 			prev := 0.0
 			for _, z := range []float64{0, 0.5, 1} {
 				a := &app{th: th, w: 2400, h: 1080, scale: 2.75, lib: &library.Library{Games: make([]library.Game, 30)},
 					system: sys, opened: true, cfg: &config.Config{Zoom: z}}
 				a.fitShelf()
-				if a.boxK <= prev || a.rowH() > a.gridBottom()-a.gridTop() || a.colsWith(a.openExtra()) < 3 {
+				minCols := 2
+				if z == 0 {
+					minCols = 3
+				}
+				if a.boxK < prev || z == 0 && a.boxK >= 1 || a.rowH() > a.gridBottom()-a.gridTop() ||
+					a.colsWith(a.openExtra()) < minCols || a.box().RowGap != th.Shelf.RowGap*min(a.boxK, 1) { // the room between shelves shrinks with the boxes
 					t.Fatalf("%s %s zoom %v: boxK %v (was %v) cols %d rowH %v", name, sys, z, a.boxK, prev, a.computeCols(), a.rowH())
 				}
 				prev = a.boxK
 			}
 		}
+	}
+}
+
+// On a landscape phone whose 45% pane leaves room for fewer than three boxes, zoom still grows them.
+func TestZoomPhone(t *testing.T) {
+	th, _ := theme.Load("showcase", nil, "")
+	k := func(z float64) float64 {
+		a := &app{th: th, w: 921, h: 518, scale: 1.08, lib: &library.Library{Games: make([]library.Game, 500)},
+			system: library.SNES, opened: true, cfg: &config.Config{Zoom: z}}
+		a.fitShelf()
+		return a.boxK
+	}
+	if k0, k1 := k(0), k(1); k1 <= k0 {
+		t.Fatalf("boxK %v at zoom 0, %v at zoom 1", k0, k1)
 	}
 }
 
@@ -184,21 +240,6 @@ func TestBoxShapes(t *testing.T) {
 	p, l, q := at(library.ScummVM), at(library.SNES), at("psx")
 	if l.BoxW != p.BoxH || l.BoxH != p.BoxW || math.Abs(q.BoxW*q.BoxH-p.BoxW*p.BoxH) > 1e-6 || q.BoxW != q.BoxH {
 		t.Errorf("portrait %vx%v, landscape %vx%v, square %vx%v", p.BoxW, p.BoxH, l.BoxW, l.BoxH, q.BoxW, q.BoxH)
-	}
-}
-
-// A row widened by an open box slides back only as far as it overflows, keeping the open box in view.
-func TestRowShift(t *testing.T) {
-	for _, c := range []struct{ end, ox0, ox1, want float64 }{
-		{900, 100, 300, 0},      // still fits: stays put
-		{1100, 800, 1000, -100}, // overflows by 100: slides back 100
-		{1100, 100, 300, -100},  // open box at the left: the right end still comes back
-		{1300, 900, 1300, -300}, // open box at the right end: it comes fully into view
-		{1400, 20, 1200, -20},   // wider than the shelf: the open box's left edge wins
-	} {
-		if got := rowShift(0, 1000, c.end, c.ox0, c.ox1); got != c.want {
-			t.Errorf("end %v box %v-%v: shift %v, want %v", c.end, c.ox0, c.ox1, got, c.want)
-		}
 	}
 }
 
@@ -241,5 +282,26 @@ func TestEasedShapeAndScroll(t *testing.T) {
 	}
 	if _, ok := a.openAsp[0]; ok || a.open[0] != 0 {
 		t.Fatalf("closed box kept its shape: %v %v", a.openAsp, a.open)
+	}
+}
+
+// A long title waits, glides to its end, waits there and starts over; one that fits stays put.
+func TestMarquee(t *testing.T) {
+	for _, c := range []struct{ t, want float64 }{{0, 0}, {1, 0}, {3, 50}, {5, 100}, {5.9, 100}, {6.5, 0}} {
+		if got := marquee(100, 50, 2, c.t); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("t %v: %v, want %v", c.t, got, c.want)
+		}
+	}
+	if marquee(0, 50, 2, 3) != 0 {
+		t.Error("text that fits moved")
+	}
+}
+
+// A landscape box's wrap lies on its side (SNES, 1090×680: a portrait front) and is not used
+// for its landscape cover; an upright one is, portrait or landscape.
+func TestTexUpright(t *testing.T) {
+	if texUpright(image.Rect(0, 0, 1090, 680), 1.4) || !texUpright(image.Rect(0, 0, 1090, 680), 0.7) ||
+		!texUpright(image.Rect(0, 0, 2400, 600), 1.4) {
+		t.Fatal("wrong orientation")
 	}
 }

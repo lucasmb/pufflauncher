@@ -6,17 +6,6 @@ layout = "spines"
 font_size = 17
 padding = 28
 
-[colors]
-background = "#191410"
-panel = "#261d17e6"
-text = "#efe4d2"
-text_dim = "#a8957d"
-accent = "#e8b572"       # warm lamp light: the glow, the selected box, labels
-wall_top = "#2b221c"
-wall_bottom = "#15100d"
-plank = "#7a4a26"        # the board; its grain is drawn from these two colours
-plank_edge = "#c89052"   # its lit top surface
-
 [shelf]
 box_width = 160
 box_height = 226
@@ -27,10 +16,11 @@ lift = 18
 row_gap = 34       # empty wall between shelves
 # plank = "plank.png"       # optional image, relative to this folder
 
-# [background]
-# image = "wall.png"        # optional picture behind everything, relative to this folder
-# fit = "tile"              # cover, contain, stretch, tile or center
+[background]
+game_art = []               # no fan art behind the shelves; ["fanart", "screenshot"] shows the selected game's
 # dim = 0.3                 # darken it so text stays readable
+# image = "wall.png"        # optional picture behind the shelves, relative to this folder
+# fit = "tile"              # cover, contain, stretch, tile or center
 
 # The selected box: F4 / X turns it over to show its back; starting a game opens the case
 # and slides its CD, floppy or cartridge into a drive.
@@ -51,7 +41,7 @@ glow = 0.6         # a lamp over the shelves
 # leave one out to hide it. A pane wider than tall puts the art left of the text.
 [pane]
 position = "right"                                             # right, left, bottom or none
-size = 0.33                                                    # a third of the window (or pixels: 400)
+size = 0.45                                                    # 45% of the window (or pixels: 400)
 sections = ["system", "art", "title", "details", "media", "description"]
 # fill = true               # full window height, flush with its edge (false: a floating card with
 # radius = 16               # corner rounding,

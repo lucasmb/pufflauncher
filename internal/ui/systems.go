@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"slices"
@@ -163,13 +166,14 @@ func (a *app) updateSystems(in nav) {
 		return
 	}
 	a.sysSel = min(a.sysSel, n-1)
-	_, wy := a.wheelSteps()
+	wx, wy := a.wheelSteps()
+	ring := a.sysLayout() == "carousel"
 	switch {
 	case a.sysLayout() == "grid" && (in.up || in.down || in.left || in.right):
 		a.sysSel = move(a.sysSel, n, a.sysCols(n), b2i(in.right)-b2i(in.left), b2i(in.down)-b2i(in.up))
-	case in.up || in.left || wy < 0:
+	case in.up || in.left || wx+wy < 0:
 		a.sysSel = (a.sysSel + n - 1) % n
-	case in.down || in.right || wy > 0:
+	case in.down || in.right || wx+wy > 0:
 		a.sysSel = (a.sysSel + 1) % n
 	}
 	moved := a.cursorMoved()
@@ -179,16 +183,22 @@ func (a *app) updateSystems(in nav) {
 	hover := -1
 	for i := range ps {
 		x, y, w, h := a.sysItem(i, n)
-		if fx, fy := float64(cx), float64(cy); fx >= x && fx < x+w && fy >= y && fy < y+h {
+		if fx, fy := float64(cx), float64(cy); !ring && fx >= x && fx < x+w && fy >= y && fy < y+h {
 			hover = i
 		}
 	}
+	if h := a.hit(cx, cy); ring && h != nil { // where the ring's entries were drawn
+		hover = h.i
+	}
 	// hover selects only when nothing scrolls: a scrolling page would move another entry under the cursor
-	if _, y0, _, _ := a.sysItem(0, n); hover >= 0 && moved && a.sysLayout() != "strip" && y0 >= top-1 && last+lastH <= bottom+1 {
+	if _, y0, _, _ := a.sysItem(0, n); hover >= 0 && moved && a.sysLayout() != "strip" && !ring && y0 >= top-1 && last+lastH <= bottom+1 {
 		a.sysSel = hover
 	}
 	click := hover >= 0 && leftJustPressed()
-	if click {
+	if click && ring && hover != a.sysSel { // a click on the ring turns that one to the front; one on the front opens it
+		click = false
+	}
+	if hover >= 0 && leftJustPressed() {
 		a.sysSel = hover
 	}
 	switch {
@@ -270,7 +280,13 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 	cw, _ := measure(clock, a.font)
 	a.drawText(dst, clock, a.font, float64(a.w)-a.px(th.Pad)-cw, a.px(th.Pad+th.FontSize*0.8), th.Text)
 	layout := a.sysLayout()
+	if layout == "carousel" {
+		a.drawSysRing(dst, ps)
+	}
 	for i, p := range ps {
+		if layout == "carousel" {
+			break // drawn above
+		}
 		x, y, w, h := a.sysItem(i, len(ps))
 		if x+w < 0 || x > float64(a.w) || y+h < 0 || y > float64(a.h) {
 			continue
@@ -373,15 +389,89 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 			y += a.px(th.FontSize * 1.4)
 		}
 	}
-	help := "Arrows/wheel: choose   " + hint("ok") + "/click: open   " + hint("menu") + "/right-click: settings   " + hint("rescan") + ": rescan folders   " + hint("fullscreen") + ": fullscreen"
+	help := helpLine(tip{moves(), "wheel", "choose"}, tip{hint("ok"), "click", "open"}, tip{hint("menu"), "right-click", "settings"},
+		tip{hint("rescan"), "", "rescan folders"}, tip{hint("fullscreen"), "", "fullscreen"})
 	if len(ps) == 0 {
-		help = "Put games in system folders (scummvm/, dos/, snes/, psx/… as in ES-DE) inside a game folder, then add it in settings: Tab"
+		help = "Put games in system folders (scummvm/, dos/, snes/, psx/… as in ES-DE) inside a game folder, then add it in settings: " + hint("menu")
 	}
 	st := a.statusLine(help)
 	if w := float64(a.w) - 2*a.px(th.Pad) - a.barWidth(); a.barWidth() > 0 {
 		st = strings.Join(wrap(st, a.small, w, 1), "")
 	}
 	a.drawText(dst, st, a.small, a.px(th.Pad), float64(a.h)-a.px(th.SmallSize*1.7), th.Dim)
+}
+
+// drawSysRing draws the systems page as the library's carousel: each system's logo (else its
+// picture, else its name) standing on a ring over a mirror floor, turning to the selected one
+// the short way round. Its hit rects go in a.rects for the mouse.
+func (a *app) drawSysRing(dst *ebiten.Image, ps []pick) {
+	th, ring, n := a.th, a.th.Ring, len(ps)
+	top, bottom := a.sysArea()
+	refl := min(max(ring.Reflection, 0), 1)
+	bw, bh := a.px(th.Systems.ItemW), a.px(th.Systems.ItemH)
+	if k := (bottom - top) / (bh * th.Box.Zoom * (1 + 0.4*refl)); k < 1 { // the front one, grown, and its mirror image fit
+		bw, bh = bw*k, bh*k
+	}
+	step := ring.Spacing * math.Pi / 180
+	r := bw * 1.1 / math.Sin(step) // neighbours a little more than a logo's width apart
+	a.carSlot = r * math.Sin(step) // for dragging it round
+	floor := top + (bottom-top+bh*th.Box.Zoom*(1-0.4*refl))/2
+	c := cam{vx: float64(a.w) / 2, vy: floor - bh/2, dist: r * 1.8}
+	type entry struct {
+		i      int
+		z      float64
+		f      face
+		bright float64
+	}
+	var es []entry
+	base := int(math.Round(a.sysPos))
+	lo, hi := slots(n, int(88/ring.Spacing))
+	for k := lo; k <= hi; k++ {
+		ang := (float64(base+k) - a.sysPos) * step
+		if math.Abs(ang) > 88*math.Pi/180 {
+			continue // edge-on or facing away
+		}
+		i := mod(base+k, n)
+		sin, cos := math.Sincos(ang)
+		pop := 1 + (th.Box.Zoom-1)*math.Max(0, 1-math.Abs(ang)/step) // the one in front stands out
+		ctr := v3{c.vx + r*sin, floor, r * (1 - cos)}                // where it stands on the floor
+		bright := 1 - 0.55*(1-cos)/2                                 // darker further round
+		e := entry{i: i, z: ctr.z, bright: bright}
+		img := a.sysImage(ps[i].system)
+		if l := a.sysLogo(ps[i].system); th.Systems.Logo && l != nil {
+			img = l
+		}
+		if img != nil {
+			w, h := fitIn(img, bw*pop, bh*pop)
+			ex, ey := v3{cos, 0, sin}.mul(w/2), v3{0, h, 0}
+			bl, br := ctr.sub(ex), ctr.add(ex)
+			e.f = whole(img, bl.sub(ey), br.sub(ey), bl, br, float32(bright))
+		} else { // no picture: its name, a flat label at its place
+			e.f.tl = ctr.sub(v3{0, bh * pop / 2, 0})
+		}
+		es = append(es, e)
+	}
+	slices.SortFunc(es, func(p, q entry) int { return cmp.Compare(q.z, p.z) }) // far first
+	for _, e := range es {
+		if e.f.img != nil && refl > 0 {
+			drawReflection(dst, c, e.f, floor, refl, 1)
+		}
+	}
+	for _, e := range es {
+		if e.f.img == nil {
+			lbl := wrap(ps[e.i].label, a.captionFace, bw, 1)
+			x, y := c.proj(e.f.tl)
+			if len(lbl) > 0 {
+				lw, lh := measure(lbl[0], a.captionFace)
+				a.drawText(dst, lbl[0], a.captionFace, x-lw/2, y-lh/2, lerp(th.Bg, th.Text, e.bright))
+				a.rects = append(a.rects, hitRect{i: e.i, x: x - lw/2, y: y - lh/2, w: lw, h: lh})
+			}
+			continue
+		}
+		x0, y0, x1, y1 := drawQuad(dst, c, e.f, nil)
+		a.rects = append(a.rects, hitRect{i: e.i, x: x0, y: y0, w: x1 - x0, h: y1 - y0})
+	}
+	slices.Reverse(a.rects) // nearest first, so clicks pick the one on top
 }
 
 // fitIn scales img to fit inside maxW × maxH, keeping its shape.
@@ -398,30 +488,38 @@ func (a *app) sysImage(sys string) *ebiten.Image { return a.sysImageOf(sys, a.th
 // sysImageOf is sysImage for another path pattern (the pane's system_image).
 func (a *app) sysImageOf(sys, pattern string) *ebiten.Image {
 	key := strings.ReplaceAll(pattern, "{system}", sys)
-	return a.onceImage(key, a.th.Asset(key))
+	return a.onceImage(key, func() ([]byte, error) { return a.th.ReadFile(key) })
 }
 
-// sysLogo is system sys's logo downloaded from ScreenScraper, or nil.
+// sysLogo is system sys's logo downloaded from ScreenScraper, else the built-in one, or nil.
 func (a *app) sysLogo(sys string) *ebiten.Image {
-	return a.onceImage(logoKey+sys, scrape.Logo(a.mediaDir(), sys))
+	return a.onceImage(logoKey+sys, func() ([]byte, error) {
+		if b, err := os.ReadFile(scrape.Logo(a.mediaDir(), sys)); err == nil {
+			return b, nil
+		}
+		return a.th.ReadFile("logos/" + sys + ".png")
+	})
 }
 
 // logoKey prefixes downloaded system logos in sysImgs, so a scrape can drop just those.
 const logoKey = "logo:"
 
-// onceImage decodes picture p ("" or missing: nil) the first time key is asked for.
-func (a *app) onceImage(key, p string) *ebiten.Image {
+// onceImage decodes the picture read returns (missing: nil) the first time key is asked for.
+func (a *app) onceImage(key string, read func() ([]byte, error)) *ebiten.Image {
 	if img, ok := a.sysImgs[key]; ok {
 		return img
 	}
 	var img *ebiten.Image
-	if p != "" {
-		if _, err := os.Stat(p); err == nil { // themes may picture only some systems
-			if m, err := art.Decode(p, 1024); err != nil {
-				a.status = "theme image: " + err.Error()
-			} else {
-				img = ebiten.NewImageFromImage(m)
-			}
+	b, err := read()
+	switch {
+	case errors.Is(err, fs.ErrNotExist): // themes may picture only some systems
+	case err != nil:
+		a.status = "theme image: " + err.Error()
+	default:
+		if m, err := art.DecodeReader(bytes.NewReader(b), 1024); err != nil {
+			a.status = "theme image: " + err.Error()
+		} else {
+			img = ebiten.NewImageFromImage(m)
 		}
 	}
 	if a.sysImgs == nil {

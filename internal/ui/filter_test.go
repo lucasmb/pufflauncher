@@ -75,7 +75,9 @@ func TestFolders(t *testing.T) {
 		{ID: "d", Name: "Doom", System: library.DOS, Group: "shareware"},
 	}
 	a := &app{cfg: &config.Config{}, lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: theme.Default(), cols: 1}
+	a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
 	a.refilter()
+	a.mu.Unlock()
 	var names []string
 	for _, gi := range a.shown {
 		names = append(names, a.gameAt(gi).Name)
@@ -97,7 +99,9 @@ func TestFolders(t *testing.T) {
 		t.Fatal("back from a library goes to the systems page")
 	}
 	a.system, a.opened = library.DOS, true
+	a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
 	a.refilter()
+	a.mu.Unlock()
 	if len(a.shown) != 1 || a.gameAt(a.shown[0]).Name != "Doom" {
 		t.Fatalf("dos: %v", a.shown)
 	}
@@ -150,5 +154,37 @@ func TestSortKeysContiguous(t *testing.T) {
 	}
 	if k := sortKey(library.Game{Name: "1942"}, scrape.Info{}, "", now); k != "#" {
 		t.Errorf("digits: %q", k)
+	}
+}
+
+// Sorted by name on a shelf, a divider stands before each letter, and up/down stay in column.
+func TestDividerSlots(t *testing.T) {
+	var games []library.Game
+	for _, n := range []string{"Aa", "Ab", "Ac", "Ba", "Bb", "Ca (Japan)"} {
+		games = append(games, library.Game{ID: n, Name: n, System: "snes"})
+	}
+	th := theme.Default()
+	th.Layout = theme.Spines
+	a := &app{cfg: &config.Config{}, lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: th, cols: 4}
+	a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
+	a.refilter()
+	a.mu.Unlock()
+	// places, 4 to a row:  |A Aa Ab Ac / |B Ba Bb |C / Ca
+	if !slices.Equal(a.slotOf, []int{1, 2, 3, 5, 6, 8}) || a.nSlots() != 9 || a.firstAt(4) != 3 || !a.tall {
+		t.Fatalf("slots %v n %d tall %v", a.slotOf, a.nSlots(), a.tall)
+	}
+	for _, c := range []struct{ sel, dy, want int }{{0, 1, 3}, {2, 1, 4}, {3, -1, 0}, {4, 1, 5}, {5, -1, 3}, {5, 1, 5}, {1, -1, 1}} {
+		if a.sel = c.sel; a.moveSel(0, c.dy) != c.want {
+			t.Errorf("from %d by %d: %d, want %d", c.sel, c.dy, a.moveSel(0, c.dy), c.want)
+		}
+	}
+	a.th.Layout = theme.Grid
+	if !a.dividers() || a.nSlots() != 9 {
+		t.Fatal("a grid stands dividers too")
+	}
+	for _, l := range []string{theme.Rows, theme.Carousel} { // no dividers: places are indexes
+		if a.th.Layout = l; a.dividers() || a.slot(5) != 5 || a.nSlots() != 6 {
+			t.Fatalf("%s has no dividers", l)
+		}
 	}
 }

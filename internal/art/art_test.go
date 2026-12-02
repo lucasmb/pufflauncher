@@ -84,11 +84,12 @@ func TestThumb(t *testing.T) {
 	}
 }
 
-// An ES-DE downloaded_media folder is read in place: covers by ROM name (a "Game.m3u/" folder
-// by its full name, a ROM in a subfolder under the same subfolder), as an art folder.
-func TestESDE(t *testing.T) {
+// An art folder laid out as ES-DE's downloaded_media is read in place: covers by ROM name (a
+// "Game.m3u/" folder by its full name, a ROM in a subfolder under the same subfolder).
+func TestKindLayout(t *testing.T) {
 	media, roms := t.TempDir(), "/sd/ROMS/psx"
-	for _, f := range []string{"psx/covers/Alien Trilogy (USA).png", "psx/covers/Ace Combat 3.m3u.jpg", "psx/covers/RPG/Azure Dreams.png", "psx/videos/Alien Trilogy (USA).mp4"} {
+	for _, f := range []string{"psx/covers/Alien Trilogy (USA).png", "psx/covers/Ace Combat 3.m3u.jpg", "psx/covers/RPG/Azure Dreams.png",
+		"psx/spines/Alien Trilogy (USA).png", "psx/videos/Alien Trilogy (USA).mp4"} {
 		p := filepath.Join(media, filepath.FromSlash(f))
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, nil, 0o644)
@@ -106,7 +107,10 @@ func TestESDE(t *testing.T) {
 			t.Errorf("%s: cover %q, want %q", p, c, want)
 		}
 	}
-	if v := ESDE(media, rom("Alien Trilogy (USA).chd"), "videos", []string{".mp4"}); filepath.Base(v) != "Alien Trilogy (USA).mp4" {
+	if _, s := Find(rom("Alien Trilogy (USA).chd"), []string{media}); filepath.Base(s) != "Alien Trilogy (USA).png" {
+		t.Errorf("spine %q", s)
+	}
+	if v := Kind(media, rom("Alien Trilogy (USA).chd"), "video", []string{".mp4"}); filepath.Base(v) != "Alien Trilogy (USA).mp4" {
 		t.Errorf("video %q", v)
 	}
 }

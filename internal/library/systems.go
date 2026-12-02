@@ -1,6 +1,7 @@
 package library
 
 import (
+	"archive/zip"
 	"bufio"
 	"os"
 	"path/filepath"
@@ -77,7 +78,7 @@ var Systems = []System{
 	{"atarilynx", "Atari Lynx", exts(".7z .lnx .lyx .o .zip"), []string{"handy", "mednafen_lynx", "gearlynx", "holani"}, 28, "Atari", 1989},
 	{"atarist", "Atari ST", exts(".7z .dim .ipf .m3u .msa .st .stx .zip"), []string{"hatari"}, 42, "Atari", 1985},
 	{"atarixe", "Atari XE", exts(".7z .a52 .atr .atx .bin .car .cas .cdm .com .rom .xex .xfd .zip"), []string{"atari800"}, 0, "Atari", 1987},
-	{"atomiswave", "Sammy Corporation Atomiswave", exts(".7z .bin .dat .elf .lst .zip"), []string{"flycast"}, 53, "Sammy", 2003},
+	{"atomiswave", "Sammy Corporation Atomiswave", exts(".7z .bin .chd .dat .elf .lst .zip"), []string{"flycast"}, 53, "Sammy", 2003},
 	{"bbcmicro", "Acorn Computers BBC Micro", exts(".7z .dsd .img .ssd .zip"), []string{"b2"}, 0, "Acorn Computers", 1981},
 	{"c64", "Commodore 64", exts(".7z .bin .cmd .crt .d2m .d4m .d64 .d6z .d71 .d7z .d80 .d81 .d82 .d8z .g41 .g4z .g64 .g6z .gz .lnx .m3u .nbz .nib .p00 .prg .t64 .tap .vfl .vsf .x64 .x6z .zip"), []string{"vice_x64sc", "vice_x64", "vice_xscpu64", "vice_x128"}, 66, "Commodore", 1982},
 	{"cdimono1", "Philips CD-i", exts(".chd .cue .iso"), []string{"same_cdi"}, 0, "Philips", 1991},
@@ -237,12 +238,32 @@ var media = map[string]string{
 	"atarilynx": "cartridge", "atari5200": "cartridge", "atari7800": "cartridge", "colecovision": "cartridge",
 	"ngp": "cartridge", "ngpc": "cartridge", "virtualboy": "cartridge", "wonderswan": "cartridge",
 	"wonderswancolor": "cartridge", "sg-1000": "cartridge", "pokemini": "cartridge",
-	"n3ds": "cartridge", "switch": "cartridge", "psvita": "cartridge",
+	"neogeo": "cartridge", "n3ds": "cartridge", "switch": "cartridge", "psvita": "cartridge",
 	"pcenginecd": "cd", "neogeocd": "cd", "3do": "cd", "pcfx": "cd", "ps2": "cd", "ps3": "cd", "wiiu": "cd",
 }
 
 // Medium is what sys's games ship on, "cartridge" or "cd"; "" when it varies by game.
 func Medium(sys string) string { return media[sys] }
+
+// NeoGeo reports whether ROM set path is a Neo Geo cartridge's, by the files in its zip: the
+// console's own (000-lo.lo, in sets that carry the BIOS), or a C1 and an M1 chip.
+// shortcut: .7z sets are not read; add a 7z reader when someone keeps Neo Geo sets in them.
+func NeoGeo(path string) bool {
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		return false
+	}
+	defer z.Close()
+	var c1, m1 bool
+	for _, f := range z.File {
+		n := strings.ToLower(f.Name)
+		if n == "000-lo.lo" {
+			return true
+		}
+		c1, m1 = c1 || strings.HasSuffix(n, ".c1"), m1 || strings.HasSuffix(n, ".m1")
+	}
+	return c1 && m1
+}
 
 // boxShapes are the systems whose boxes are not the usual portrait case: SNES and N64 boxes
 // are wider than tall, CD jewel cases square.

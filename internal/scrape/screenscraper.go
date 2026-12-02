@@ -187,21 +187,26 @@ func (s *ScreenScraper) query() url.Values {
 	return q
 }
 
-// Logo is system sys's downloaded logo in media folder dir (<system>/system-logo.png beside
-// its games' folders), or "" if it has none yet.
+// Logo is system sys's downloaded logo in media folder dir (<system>/system/logo.png beside
+// the media kinds' folders), or "" if it has none yet.
 func Logo(dir, sys string) string {
-	return art.Lookup(filepath.Join(dir, sys), []string{logoName}, imageExts)
+	return cmp.Or(art.Lookup(filepath.Join(dir, sys, "system"), []string{"logo"}, imageExts),
+		art.Lookup(filepath.Join(dir, sys), []string{logoName}, imageExts)) // where older versions kept it
 }
 
-const logoName = "system-logo"
+const logoName = "system-logo" // older versions' <system>/system-logo.png
 
-// SystemLogos downloads ScreenScraper's logo ("wheel") into dir/<system>/ for each of systems
+// SystemLogos downloads ScreenScraper's logo ("wheel") into dir/<system>/system/ for each of systems
 // (folder names) that ScreenScraper has and that has none yet, with one list call for all of
 // them. It returns how many it got.
 func (s *ScreenScraper) SystemLogos(ctx context.Context, systems []string, dir string) (got int, err error) {
 	todo := map[int]string{}
 	for _, sys := range systems {
-		if id := library.SystemOf(sys).SSID; id != 0 && Logo(dir, sys) == "" {
+		id := library.SystemOf(sys).SSID
+		if id == library.SystemOf("mame").SSID && sys != "mame" {
+			continue // fbneo and arcade look games up among MAME's, but its logo isn't theirs
+		}
+		if id != 0 && Logo(dir, sys) == "" {
 			todo[id] = sys
 		}
 	}
@@ -243,7 +248,7 @@ func (s *ScreenScraper) SystemLogos(ctx context.Context, systems []string, dir s
 		if u == "" {
 			continue
 		}
-		if _, err := download(ctx, u, filepath.Join(dir, sys, logoName)); err != nil {
+		if _, err := download(ctx, u, filepath.Join(dir, sys, "system", "logo")); err != nil {
 			slog.Warn("system logo", "system", sys, "err", err)
 			continue
 		}
@@ -290,6 +295,7 @@ func (s *ScreenScraper) find(ctx context.Context, name string, sys int) (Result,
 	var meta struct {
 		Response struct {
 			Jeu struct {
+				Noms        []ssText `json:"noms"` // the title, per region
 				Synopsis    []ssText `json:"synopsis"`
 				Dates       []ssText `json:"dates"`
 				Developpeur ssText   `json:"developpeur"`
@@ -348,6 +354,7 @@ func (s *ScreenScraper) find(ctx context.Context, name string, sys int) (Result,
 		}
 	}
 	info := Info{
+		Name:        pickText(mj.Noms, true, ssRegions),
 		Description: pickText(mj.Synopsis, false, ssLangs),
 		Developer:   mj.Developpeur.Text,
 		Publisher:   mj.Editeur.Text,

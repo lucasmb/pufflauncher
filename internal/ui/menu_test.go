@@ -79,7 +79,7 @@ func TestMenuThemeSwitch(t *testing.T) {
 		}
 		seen[a.th.Layout] = true
 	}
-	if !seen[theme.Grid] || !seen[theme.Spines] || !seen[theme.Fronts] || cfg.Theme != "default" {
+	if !seen[theme.Rows] || !seen[theme.Spines] || !seen[theme.Fronts] || cfg.Theme != "default" {
 		t.Fatalf("cycled layouts %v, ended on %q", seen, cfg.Theme)
 	}
 }
@@ -170,6 +170,17 @@ func TestMenuPages(t *testing.T) {
 	if cfg.Emulators[library.SNES] != library.Standalone {
 		t.Fatalf("snes emulator %q", cfg.Emulators[library.SNES])
 	}
+	a.menu.game = &library.Game{ID: "zelda", Name: "Zelda", System: library.SNES} // a game selected: its own row, first
+	for _, want := range []string{library.Standalone, ""} {
+		r := a.menuRows()[1]
+		if r.label != "Run this game with" {
+			t.Fatalf("row %q", r.label)
+		}
+		r.step(map[bool]int{true: 1, false: -1}[want != ""])
+		if v, set := cfg.GameEmulators["zelda"]; v != want || set != (want != "") {
+			t.Fatalf("game emulator %q, want %q", v, want)
+		}
+	}
 	page := a.menu.page
 	a.menuBack()
 	if a.menu.page != 0 || !a.menu.open || a.menuRows()[a.menu.sel].label != "Emulators" || page == 0 {
@@ -233,5 +244,22 @@ func TestStartEditTextBox(t *testing.T) {
 			t.Fatalf("ok %v: picking %v value %q editing %v", c.ok, picking, v, a.menu.editing)
 		}
 		a.mu.Unlock()
+	}
+}
+
+// The touch bar's one Menu button opens the whole menu, rescan included, and closes it.
+func TestTouchMenu(t *testing.T) {
+	cfg, _, _ := config.Load(t.TempDir())
+	a := &app{cfg: cfg, lib: &library.Library{}}
+	bs := a.barButtons()
+	if len(bs) != 2 || bs[0].label != "Back" || bs[1].label != "Menu" {
+		t.Fatalf("bar: %+v", bs)
+	}
+	bs[1].do(a)
+	if !a.menu.open || !slices.ContainsFunc(a.menuRows(), func(r row) bool { return r.label == "Rescan all systems" && r.ok != nil }) {
+		t.Fatal("no full menu")
+	}
+	if a.barButtons()[1].do(a); a.menu.open {
+		t.Fatal("Menu did not close it")
 	}
 }

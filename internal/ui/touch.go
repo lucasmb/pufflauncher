@@ -124,19 +124,13 @@ type barButton struct {
 }
 
 func (a *app) barButtons() []barButton {
-	set := barButton{"Settings", (*app).openMenu}
+	toggle := (*app).openMenu
 	if a.menu.open {
-		set = barButton{"Close", (*app).closeMenu}
+		toggle = (*app).closeMenu
 	}
 	bs := []barButton{
 		{"Back", func(*app) { BackPressed.Store(true) }},
-		{"Rescan", func(a *app) {
-			if a.menu.open {
-				a.closeMenu()
-			}
-			a.rescan("")
-		}},
-		set,
+		{"Menu", toggle}, // all else is in it
 	}
 	if TextInput != nil && a.opened && !a.menu.open { // no keyboard to type a search on
 		bs = append([]barButton{{"Search", (*app).search}}, bs...)

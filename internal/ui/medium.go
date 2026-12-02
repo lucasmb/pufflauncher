@@ -60,6 +60,9 @@ func (a *app) mediumFor(g library.Game) string {
 		return m
 	}
 	in := a.infoFor(g).info
+	if g.Sys() == "fbneo" && (a.artFor(g).neo || in.Publisher == "SNK" || in.Developer == "SNK") {
+		return "cartridge"
+	}
 	return mediumOf(g.Name, in.Support, in.Year)
 }
 

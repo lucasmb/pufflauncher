@@ -8,7 +8,7 @@ as small as one line (`layout = "carousel"`).
 
 ```sh
 mkdir -p ~/.config/pufflauncher/themes
-cp -r internal/theme/builtin/carousel ~/.config/pufflauncher/themes/my-theme
+cp -r internal/theme/builtin/pufftheme ~/.config/pufflauncher/themes/my-theme
 ```
 
 Without the source code, just create the folder and an empty `theme.toml`.
@@ -22,7 +22,7 @@ Where themes are found:
 | Windows | `%AppData%\pufflauncher\themes\<name>\`                    |
 
 Folders added under **Settings → Extra theme folders** are searched too. A theme whose folder name matches a
-built-in (`retro-shelf`, `showcase`, `carousel`, `arcade-wheel`) replaces it. `default` can't be replaced.
+built-in (`retro-shelf`, `showcase`, `arcade-wheel`, `list`, `pufftheme`, `puffshelf`, `puffbanner`) replaces it. `default` can't be replaced.
 
 ## 2. Pick it and preview it
 
@@ -46,6 +46,8 @@ font = ""           # a .ttf/.otf file in the theme folder; empty = built-in fon
 font_size = 16      # main text
 small_size = 13     # labels, status line
 caption_size = 21   # the selected game's name under shelves and the carousel
+caption = "name"    # what that caption shows: name; logo (the game's logo, else marquee, once
+                    # downloaded: its name until then); none (no caption, and the boxes get its room)
 padding = 20        # space around the edges
 ```
 
@@ -90,10 +92,13 @@ folders inside its library.
 layout = "list"     # list:  rows, picture on the left, info on the right
                     # grid:  cards wrapping across the window
                     # strip: one row of cards, scrolling sideways around the selected one
+                    # carousel: the library's ring of logos over a mirror floor ([carousel]
+                    #   spacing and reflection, [box] zoom), turning the short way round to the selected one
 show = ["image", "label", "count"]   # any of: image, label, maker, year, count, description
-image = "systems/{system}.png"   # picture per system in the theme folder; {system} is the folder name (snes, psx…)
-logo = false        # true: the system's logo from ScreenScraper (once downloaded) in place of image and label
-item_width = 260    # card size in grid and strip
+image = "machines/{system}.png"  # picture per system; {system} is the folder name (snes, psx…). Built in for every theme:
+                                 # machines/, controllers/ and logos/ {system}.png; a file at the same path in the theme folder wins
+logo = false        # true (as the default and showcase themes have it): the system's logo (downloaded, else built in) in place of image and label
+item_width = 260    # card size in grid and strip; carousel: each picture fits this box
 item_height = 200
 gap = 20            # space between cards
 cards = true        # grid and strip: false drops the cards, so pictures float and every entry
@@ -148,17 +153,17 @@ theme. In the list layout zoom grows the text instead, up to 3× `font_size`. Th
 
 ```toml
 [colors]
-background = "#16171d"     # window background (grid and carousel without a picture)
-panel = "#20222b"          # search bar, info pane, settings
-tile = "#2b2e3a"           # grid tiles
-tile_selected = "#3a3f52"  # selected grid tile, selected settings row
-text = "#eeeef2"
-text_dim = "#9a9dab"       # secondary text, hints
-accent = "#f2a93b"         # highlights, selection bar, source label
-wall_top = "#16171d"       # shelf and carousel layouts: background gradient, top...
-wall_bottom = "#16171d"    # ...to bottom
-plank = "#5a3a22"          # shelf board: wood grain is drawn in this colour...
-plank_edge = "#8a5e3a"     # ...and its lit top surface in this one
+background = "#160a20"     # window background (grid and carousel without a picture)
+panel = "#22102f"          # search bar, info pane, settings
+tile = "#2d1340"           # grid tiles
+tile_selected = "#4b1a6b"  # selected grid tile, selected settings row
+text = "#fdf0f6"
+text_dim = "#b89cc8"       # secondary text, hints
+accent = "#ff2975"         # highlights, selection bar, source label
+wall_top = "#160a20"       # shelf and carousel layouts: background gradient, top...
+wall_bottom = "#160a20"    # ...to bottom
+plank = "#5c0a54"          # shelf board: wood grain is drawn in this colour...
+plank_edge = "#c700b5"     # ...and its lit top surface in this one
 ```
 
 ### `[grid]`
@@ -213,7 +218,7 @@ decor = ["decor/plant.png", "", "decor/robot.png"]   # plant, bare, robot, plant
 decor_width = 120
 ```
 
-The `themes/puffshelf` folder in the repo is a complete example.
+The built-in `puffshelf` theme (`internal/theme/builtin/puffshelf`) is a complete example.
 
 ### `[carousel]`
 
@@ -230,16 +235,20 @@ boxes = "solid"    # solid: covers are drawn as real boxes, with the spine on th
                    #        (thickness = the [shelf] spine_width : box_width ratio)
                    # flat:  covers are thin cards
 orientation = "horizontal"  # horizontal: the ring turns left/right, with a mirror floor
-                            # vertical: a wheel turning top to bottom (no reflection)
-position = "center"         # vertical only: center, left or right of the window. At the
+                            # vertical: a drum turning top to bottom (no reflection)
+                            # wheel: a flat spin wheel facing you, its hub off the window's edge;
+                            #        items sit on its rim like spokes and it turns clockwise
+                            #        as you go down the list (anticlockwise when on the left)
+position = "center"         # vertical and wheel: center, left or right of the window. At the
                             # side, far items bend towards that edge, like an arcade wheel
+                            # (a wheel at the center has its hub on the right)
 ```
 
 Logos and marquees are fitted inside `box_width` × `box_height`, keeping their shape. So for a wheel
 of logos, set a wide slot, such as `box_width = 380` and `box_height = 140`. Each kind of art
 has to be downloaded first (**Settings → What to download**: 3D box, Logo, Marquee).
 
-The built-in **Arcade Wheel** theme is a complete example: logos on a vertical wheel at the right edge, the
+The built-in **Arcade Wheel** theme is a complete example: logos on a spin wheel at the right edge, the
 selected game's cover and info in a left pane, and its fan art behind everything.
 
 Big libraries are fine: only the boxes on screen are drawn, art loads in the background, and the art of
@@ -263,15 +272,16 @@ fit = "cover"      # cover:   fill the window, cropping the edges (default)
                    # stretch: fill exactly, distorting the picture
                    # tile:    repeat at its own size (textures, patterns)
                    # center:  its own size, centered
-dim = 0.4          # 0..1 darkening over the pictures, so text and boxes stand out
-game_art = []      # show the selected game's art behind everything; the first kind it has wins:
+dim = 0.55         # 0..1 darkening over the pictures, so text and boxes stand out (0.55 is the default)
+game_art = ["fanart", "screenshot"]   # the default; [] = none (List, Showcase and the shelf themes)
+                   # show the selected game's art behind everything; the first kind it has wins:
                    # "fanart", "screenshot", "titlescreen", "mix", "marquee", "box3d", "cover", …
 ```
 
 `game_art` cross-fades as the selection moves. It uses images that were downloaded, or that you put in your
-art folders as `<game>-fanart.png`, `<game>-screenshot.jpg` and so on. To download them, turn the kinds on in
-**Settings → What to download** (Fan art, Screenshot…), then run **Download missing media**. A good start is
-`game_art = ["fanart", "screenshot"]` with `dim = 0.7`.
+art folders as `<system>/fanart/<game>.png`, `<system>/screenshots/<game>.jpg` and so on (see
+[MEDIA.md](MEDIA.md)). To download them, turn the kinds on in
+**Settings → What to download** (Fan art, Screenshot…), then run **Download missing media**.
 
 Older themes set the picture as `background` under `[shelf]`. That is still read when `[background] image`
 is not set.
@@ -284,9 +294,13 @@ another click closes it. This works with `position = "none"` too.
 
 ```toml
 [pane]
-position = "right"   # right, left, bottom or none
-size = 340           # width for right/left, height for bottom; 1 or less is a share of the window (0.33)
+position = "right"   # right, left, bottom, top or none. top: full width over the games; the search bar
+                     # then shows only while you type (set [count] position = "status" to keep the count)
+size = 340           # width for right/left, height for bottom/top; 1 or less is a share of the window (0.33)
 sections = ["system", "art", "title", "details", "media", "description"]   # any of these, in this order; leave one out to hide it
+# columns = [["system", "description"], ["title", "details"], ["art"]]   # in place of sections: columns side
+                     # by side, left to right, each stacking its sections (a hairline between them)
+title_logo = false   # true: the title section shows the game's logo (else marquee), once downloaded, in place of its name
 title_size = 24      # the game's name
 text_size = 15       # everything else in the pane
 
@@ -295,7 +309,7 @@ fill = true          # right/left: the pane runs the window's full height, flush
                      # false: a floating card, where radius and border apply
 radius = 16          # corner rounding; 0 = square
 border = 0           # outline width; 0 = none
-border_color = "#f2a93b60"   # unset = a faint accent
+border_color = "#ff297560"   # unset = a faint accent
 shadow = 0.6         # 0..1 soft shadow around the pane (filled: along its inner edge); 0 = none
 image = "pane.png"   # a picture stretched over the pane in place of the panel colour (set border = 0 and
                      # draw the frame, corners and transparency in the picture itself)
@@ -304,12 +318,12 @@ system_logo = false  # true: the system section shows the system's logo from Scr
                      # Settings → Download missing media has fetched it (ScreenScraper must be a provider)
 
 [pane.art]           # the frame of the art section: the game's picture and its video
-height = 0.4         # share of the pane's height it may take (above 0, up to 1)
+height = 0.7         # share of the pane's height it may take (above 0, up to 1); the frame is 4:3 at the pane's width
 fit = "contain"      # contain: the whole picture; cover: fill the frame, cropped (videos, mix images and screenshots)
 radius = 10
 border = 0           # outline width
-border_color = "#f2a93b60"
-background = "#000000b0"   # behind the picture; unset = a dark veil
+border_color = "#ff297560"
+background = "#000000b0"   # a frame behind the picture; unset = none, the picture sits on the pane
 ```
 
 - `system`: the system being browsed: its picture (if the theme has one), name, maker and year, and how many
@@ -317,12 +331,20 @@ background = "#000000b0"   # behind the picture; unset = a dark veil
 - `art`: a fixed frame showing the game's mix image (turn on "Mix image" in settings), else its cover and
   spine. Once a game stays selected for 4 seconds, its downloaded video plays here instead, with its sound (unless Settings → Sounds is off), if
   `ffmpeg` and `ffprobe` are installed. F8 (pad: left stick click) pauses and resumes it. The frame keeps its
-  size, so the text below never jumps.
+  size, so the text below never jumps. Clicking or tapping it (or Insert, pad: right stick click) opens the
+  media viewer: every downloaded picture and the video, full window. Left/right, the wheel, a swipe or a tap
+  on either side steps through them; Esc, Enter or a tap in the middle closes it. Manuals (PDF) are left out.
 - `title`: name; source, year and medium, and flags for where the game is from, read from its name
   ("(USA)", "(Japan)", "(Europe)", "(World)"); the score as a bar out of 20 and the age rating.
 - `details`: genre, players, developer and publisher, whichever are known.
 - `media`: a chip per kind of media (manual, video, spine, box back, mix), lit when the game has it.
-- `description`: the synopsis, as much as fits.
+- `description`: the synopsis.
+
+What doesn't fit scrolls: everything below the art (or the whole column, without art in it) moves with the
+wheel over the pane, ↑/↓ in the item view, or a finger dragged up or down on it.
+
+The built-in `puffbanner` builds on `pufftheme` with a band across the top: `position = "top"`, three
+`columns` (story; logo, score and details; video or screenshot) and `title_logo = true`.
 
 ### `[count]`
 
@@ -357,14 +379,15 @@ media = "auto"       # what "open" slides into the drive: auto, cd, floppy or ca
 ```
 
 With `media = "auto"` a console's games get its medium (see [SYSTEMS.md](SYSTEMS.md#media-and-boxes)). On DOS,
-ScummVM and the PC Engine, which vary, each game gets its own: the version tags in its name decide first
+ScummVM, the PC Engine and arcade systems, which vary, each game gets its own: the version tags in its name decide first
 ("CD", "Talkie", "FM-Towns", "Sega CD" → CD; "NES", "Mega Drive" → cartridge; "Floppy", "Amiga",
-"Atari ST" → floppy), then ScreenScraper's support type when it names one medium, then its scraped year (before 1994 → floppy), else CD. Its scraped disc art is
+"Atari ST" → floppy), then ScreenScraper's support type when it names one medium, then its scraped year (before 1994 → floppy), else CD. FinalBurn Neo's SNK games
+(Neo Geo sets, and games scraped as SNK's) are cartridges. Its scraped disc art is
 used when it has some. The info pane shows the result under "Medium". A fixed `cd`, `floppy` or
 `cartridge` draws that one for every game.
 
 The back is the game's "Box back" image and the disc its "Disc / floppy" image (turn them on in
-**Settings → What to download**, or put `<game>-back.png` / `<game>-disc.png` in an art folder).
+**Settings → What to download**, or put `<system>/backcovers/<game>.png` / `<system>/physicalmedia/<game>.png` in an art folder).
 Games without them get a generated back (name and description) and disc.
 
 A turning box is drawn as a real 3D box. With "Box texture (full wrap)" downloaded, its front, spine and
@@ -427,11 +450,11 @@ size = 160
 sections = ["title", "details", "description"]
 ```
 
-## 5. A complete user theme: `themes/pufftheme`
+## 5. A complete theme with its own files: `pufftheme`
 
-The repo ships one theme the way a user would make it: a plain folder outside the app, not built in. Point
-**Settings → Extra theme folders** at the repo's `themes/` folder (or copy `pufftheme/` into your themes
-folder) and pick **pufftheme**. It is a good template, as it uses most of the settings above.
+Pufftheme is built in, but it is laid out the way a user theme with its own font and pictures would be. Copy
+`internal/theme/builtin/pufftheme/` into your themes folder to start from it. It is a good template, as it
+uses most of the settings above.
 
 Its folder shows a tidy way to lay out a theme. pufflauncher only reads the paths `theme.toml` names, so the
 folder names are a convention, not a rule:
@@ -442,17 +465,18 @@ pufftheme/
 ├── README.md                  credits and licences for everything in the folder
 ├── fonts/                     .ttf / .otf files, with their licence (font = "fonts/GoogleSansFlex.ttf")
 ├── backgrounds/               window backgrounds ([background] image = "backgrounds/ambient.jpg")
-├── images/
-│   └── controllers/<system>.png   systems page pictures ([systems] image = "images/controllers/{system}.png")
-└── bezels/<system>.png        16:9 bezels per system; kept for later, pufflauncher doesn't draw bezels yet
+└── _bezels/<system>.png       16:9 bezels per system; kept for later, pufflauncher doesn't draw bezels yet
+                               (the leading _ keeps a built-in folder out of the binary)
 ```
 
 What it uses:
 
-- `[systems]`: a `strip` without cards (`cards = false`), with maker, year, count and a description per system
-  from `[systems.info.<name>]`.
+- `[systems]`: a `carousel` of system logos, as the library's ring, with a description per system from
+  `[systems.info.<name>]`.
+- `caption = "logo"`: the selected game's logo under the ring.
 - `[aspect."4:3"]` moves the info pane to the bottom; `[aspect."1:1"]` switches the systems page to a grid of cards.
-- The library is a `carousel` of 3D boxes. Its count sits beside the selected game's name.
+- The library is a `carousel` of 3D boxes over a mirror floor, with the selected game's fan art (or screenshot)
+  behind it and the theme's own picture behind games without one.
 
 **Getting system pictures from ScreenScraper.** Each system on ScreenScraper has media of its own:
 `controller`, `photo`, `wheel` (logo), `background`, `bezel-16-9`, `bezel-4-3` and more. The

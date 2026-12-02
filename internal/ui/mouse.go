@@ -32,10 +32,10 @@ func (a *app) updateMouse() {
 			a.spin(x + y)
 		} else {
 			for range abs(y) {
-				a.sel = move(a.sel, n, a.cols, 0, sign(y))
+				a.sel = a.moveSel(0, sign(y))
 			}
 			for range abs(x) {
-				a.sel = move(a.sel, n, a.cols, sign(x), 0)
+				a.sel = a.moveSel(sign(x), 0)
 			}
 			a.ensureVisible()
 		}
@@ -61,7 +61,7 @@ func (a *app) updateMouse() {
 		a.press = nil
 	case a.press != nil && a.carousel() && n > 0 && a.carSlot > 0:
 		dx := float64(cx - a.press.x)
-		if a.th.Ring.Orientation == "vertical" {
+		if a.th.Ring.Orientation != "horizontal" { // vertical drum or spin wheel: drag up and down
 			dx = float64(cy - a.press.y)
 		}
 		if a.press.moved || math.Abs(dx) > a.px(8) {

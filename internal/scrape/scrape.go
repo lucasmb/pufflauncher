@@ -232,22 +232,20 @@ var imageExts = []string{".png", ".jpg", ".webp"} // what download saves
 // then the game id that older versions saved under.
 func names(g library.Game) []string { return []string{library.ArtKey(g), g.ID} }
 
-// Folder is g's own folder in media folder dir, where its media is saved by kind:
-// cover.png, spine.png, manual.pdf, video.mp4, info.json, box3d.png…
+// Folder is g's folder in media folder dir in the older layout, where its media was kept by
+// kind: cover.png, spine.png, manual.pdf, video.mp4, info.json, box3d.png…
 func Folder(dir string, g library.Game) string { return filepath.Join(dir, library.MediaFolder(g)) }
 
-// esdeKinds are ES-DE's downloaded_media folders for our media kinds (see art.ESDE).
-var esdeKinds = map[string]string{
-	"manual": "manuals", "video": "videos", "box3d": "3dboxes", "back": "backcovers", "disc": "physicalmedia",
-	"marquee": "marquees", "screenshot": "screenshots", "titlescreen": "titlescreens", "fanart": "fanart", "mix": "miximages",
-}
-
-// Media returns g's downloaded manual, video or extra image ("manual", "video" or an
-// Extra.Name) in dir, or "": in its folder, else under the old flat name <key>-<kind>.<ext>.
+// Media returns g's manual, video or extra image ("manual", "video" or an Extra.Name) in
+// media or art folder dir, or "": in its kind's folder (see library.MediaFile), else where
+// older versions kept it, until it is migrated (see Migrate).
 func Media(dir string, g library.Game, kind string) string {
 	exts := mediaExts[kind]
 	if exts == nil {
 		exts = imageExts
+	}
+	if p := art.Kind(dir, g, kind, exts); p != "" {
+		return p
 	}
 	if p := art.Lookup(Folder(dir, g), []string{kind}, exts); p != "" {
 		return p
@@ -256,14 +254,12 @@ func Media(dir string, g library.Game, kind string) string {
 	for _, n := range names(g) {
 		flat = append(flat, n+"-"+kind)
 	}
-	if p := art.Lookup(dir, flat, exts); p != "" || esdeKinds[kind] == "" {
-		return p
-	}
-	return art.ESDE(dir, g, esdeKinds[kind], exts)
+	return art.Lookup(dir, flat, exts)
 }
 
-// Info is what a provider knows about a game, saved as info.json in its folder.
+// Info is what a provider knows about a game, saved as <system>/info/<name>.json.
 type Info struct {
+	Name        string `json:"name,omitempty"` // the game's proper title, shown in place of its file name
 	Description string `json:"description,omitempty"`
 	Year        string `json:"year,omitempty"`
 	Developer   string `json:"developer,omitempty"`
@@ -281,13 +277,13 @@ type Info struct {
 }
 
 // infoVersion goes up when Info gains fields, so games scraped before get them on the next run.
-// 1: rating and score. 2: support. 3: players.
-const infoVersion = 3
+// 1: rating and score. 2: support. 3: players. 4: name.
+const infoVersion = 4
 
 // LoadInfo reads g's saved info; a missing or broken file is empty info.
 func LoadInfo(dir string, g library.Game) Info {
 	var in Info
-	for _, p := range append([]string{filepath.Join(Folder(dir, g), "info")}, names(g)...) {
+	for _, p := range append([]string{library.MediaFile(dir, g, "info"), filepath.Join(Folder(dir, g), "info")}, names(g)...) {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(dir, p) // an old flat name
 		}
@@ -299,19 +295,19 @@ func LoadInfo(dir string, g library.Game) Info {
 	return in
 }
 
-func saveInfo(dir, id string, in Info) error {
+// saveInfo writes in to stem.json.
+func saveInfo(stem string, in Info) error {
 	b, err := json.MarshalIndent(in, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(stem), 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, id+".json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(stem+".json.tmp", b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, id+".json"))
+	return os.Rename(stem+".json.tmp", stem+".json")
 }
 
 // Need says what media a game is missing (or, from Supplies, what a provider can give).
@@ -334,11 +330,13 @@ func (n Need) or(m Need) Need {
 		Video: n.Video || m.Video, Info: n.Info || m.Info, Extras: n.Extras | m.Extras}
 }
 
-// Game fetches the media g needs into dir, trying providers in order, and returns what it got.
+// Game fetches the media g needs into media folder dir, each kind in its folder (see
+// library.MediaFile), trying providers in order, and returns what it got.
 func Game(ctx context.Context, g library.Game, need Need, providers []Provider, dir string) (got Need, err error) {
 	var errs []error
 	fail := func(p Provider, err error) { errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err)) }
-	info, folder := LoadInfo(dir, g), Folder(dir, g)
+	info := LoadInfo(dir, g)
+	file := func(kind string) string { return library.MediaFile(dir, g, kind) }
 	for _, p := range providers {
 		asked := need.and(p.Supplies())
 		if !asked.any() {
@@ -349,11 +347,11 @@ func Game(ctx context.Context, g library.Game, need Need, providers []Provider, 
 			fail(p, err)
 			continue // maybe a quota or network error: ask again next run
 		}
-		fetch := func(want *bool, url, suffix string, dl func(context.Context, string, string) (string, error), have *bool) {
+		fetch := func(want *bool, url, kind string, dl func(context.Context, string, string) (string, error), have *bool) {
 			if !*want || url == "" {
 				return
 			}
-			saved, err := dl(ctx, url, filepath.Join(folder, suffix))
+			saved, err := dl(ctx, url, file(kind))
 			if err != nil {
 				fail(p, err)
 				return
@@ -372,7 +370,7 @@ func Game(ctx context.Context, g library.Game, need Need, providers []Provider, 
 				continue
 			}
 			if url := r.Extras[e.Name]; url != "" {
-				saved, err := download(ctx, url, filepath.Join(folder, e.Name))
+				saved, err := download(ctx, url, file(e.Name))
 				if err != nil {
 					fail(p, err)
 					continue
@@ -397,7 +395,7 @@ func Game(ctx context.Context, g library.Game, need Need, providers []Provider, 
 			info.Checked.Manual = info.Checked.Manual || asked.Manual && (r.Manual == "" || got.Manual)
 			info.Checked.Video = info.Checked.Video || asked.Video && (r.Video == "" || got.Video)
 			info.Checked.Extras |= done
-			if err := saveInfo(folder, "info", info); err != nil {
+			if err := saveInfo(file("info"), info); err != nil {
 				fail(p, err)
 			}
 		}

@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -52,9 +51,16 @@ type app struct {
 	opened  bool     // a library is open; false shows the pick page (systems, or system's groups)
 	sysSel  int      // selected row on the pick page
 	detail  bool     // the info pane fills the window (item view)
-	// paneScroll is how many lines of the pane's description are scrolled away, up to paneMax
-	// (set as it is drawn).
+	// paneScroll is how many lines of the pane's text are scrolled away, up to paneMax (set as
+	// it is drawn: the most any column overflows, paneOver holding each column's).
 	paneScroll, paneMax int
+	paneOver            []int
+	// paneTouched: the pane was scrolled by hand since the game got focus, so it stops drifting
+	// by itself; paneAuto is how many lines it had drifted, last drawn.
+	paneTouched bool
+	paneAuto    int
+	selID       string    // the selected game, by ID (a refilter shifts indexes), since selAt: long
+	selAt       time.Time // titles and the pane's text scroll after a moment on it (see marquee)
 
 	aspect  string // window shape the theme was loaded for, see theme.Nearest
 	sort    string // sorts entry; not saved, so every start is by name
@@ -70,6 +76,7 @@ type app struct {
 	folderN map[string]int // games per folder of the open system, see folderCount
 	// carousel layout: see carousel.go
 	carPos, carTarget float64
+	sysPos            float64 // the systems page's ring, easing towards sysSel
 	carSlot           float64 // screen distance between the front box and the next, for dragging
 	lastSpin          uint64  // tick of the last key spin, and how many in a row: holding speeds up
 	spinRun           uint64
@@ -82,10 +89,16 @@ type app struct {
 	artBytes       int           // GPU memory held by art (see artBudget)
 	hud            hud           // DevHUD's figures
 	keys           []string      // the sort group of each shown entry (see sortKey)
+	slotOf         []int         // each shown entry's place on the shelves, counting a divider before every sort group (see slot)
+	tall           bool          // landscape shelf with Japanese releases: rows leave room for their portrait boxes (see boxTall)
 	keyShown       string        // the selection's group, as last drawn
 	keyAt          time.Time     // when the selection moved into another group: its name pops up
 	scale          float64
-	touchK         float64 // how much MinHeight shrank the layout: touch targets grow back by it
+	touchK         float64   // how much MinHeight shrank the layout: touch targets grow back by it
+	idleAt         time.Time // the last input, or a game's end: the screensaver starts idleTime after it
+	idleTick       time.Time // the last Update: a long gap since is the app coming back from the background
+	idleMouse      [2]int
+	saver          bool // the screensaver is up (or looking for videos)
 	w, h           int
 	runes          []rune
 	lastClk        time.Time
@@ -128,7 +141,9 @@ type app struct {
 	focusID  string // game selected since focusAt
 	focusAt  time.Time
 	pv       *preview
-	pvPaused bool // the preview on screen is paused; a new selection plays again
+	pvPaused bool       // the preview on screen is paused; a new selection plays again
+	gal      *gallery   // the media viewer, when open: see gallery.go
+	artRect  [4]float64 // the pane's art frame (x, y, w, h) as last drawn; a click there opens the viewer
 	// the selected box turned over (flipT 0 front .. 1 back), and the launch animation
 	flipID     string // game the flip state belongs to; it resets when the selection moves
 	flipOn     bool
@@ -169,10 +184,11 @@ func New(lib *library.Library, cfg *config.Config, binOverride string) (ebiten.G
 	a.applyTheme()
 	a.refreshPresent()
 	a.refilter()
+	a.migrateMedia()
 	if len(lib.Games) == 0 {
-		a.status = "No games yet: press Tab to open settings and add your game folders"
+		a.status = "No games yet: press " + hint("menu") + " to open settings and add your game folders"
 		if TouchBar {
-			a.status = "No games yet: tap Rescan, or Settings to add your game folders"
+			a.status = "No games yet: tap Menu to add your game folders"
 		}
 	}
 	ebiten.SetFullscreen(cfg.Fullscreen)
@@ -242,9 +258,7 @@ func (a *app) gameAt(gi int) library.Game {
 }
 
 func (a *app) refilter() {
-	if needsInfo(a.sort) {
-		a.loadInfos()
-	}
+	a.loadInfos() // every game's scraped title, and what sorting by year, rating or genre needs
 	info := func(g library.Game) scrape.Info {
 		if gi := a.infos[g.ID]; gi != nil {
 			return gi.info
@@ -264,11 +278,22 @@ func (a *app) refilter() {
 		a.shown = append(fs, a.shown...)
 	}
 	now := time.Now()
-	a.keys = a.keys[:0]
-	for _, gi := range a.shown {
+	a.keys, a.slotOf = a.keys[:0], a.slotOf[:0]
+	for i, gi := range a.shown {
 		g := a.gameAt(gi)
 		a.keys = append(a.keys, sortKey(g, info(g), a.sort, now))
+		p := i
+		if i > 0 {
+			p = a.slotOf[i-1] + 1
+		}
+		if i == 0 || a.keys[i] != a.keys[i-1] {
+			p++ // the group's divider
+		}
+		a.slotOf = append(a.slotOf, p)
 	}
+	a.tall = library.BoxShape(a.system) == "landscape" && slices.ContainsFunc(a.lib.Games, func(g library.Game) bool {
+		return g.Sys() == a.system && japanese(g)
+	})
 	a.keyShown = "" // a new list: no pop-up until the selection moves
 	a.sel = min(a.sel, max(len(a.shown)-1, 0))
 	clear(a.open) // indexes changed
@@ -302,8 +327,8 @@ func (a *app) applyTheme() {
 		a.status = err.Error()
 	}
 	src := a.fontSrc
-	if p := th.Asset(th.Font); p != "" {
-		if b, ferr := os.ReadFile(p); ferr != nil {
+	if th.Font != "" {
+		if b, ferr := th.ReadFile(th.Font); ferr != nil {
 			a.status = "theme font: " + ferr.Error()
 		} else if s, ferr := text.NewGoTextFaceSource(bytes.NewReader(b)); ferr != nil {
 			a.status = "theme font: " + ferr.Error()
@@ -342,10 +367,15 @@ func (a *app) applyTheme() {
 }
 
 func (a *app) themeImage(p string) *ebiten.Image {
-	if p = a.th.Asset(p); p == "" {
+	if p == "" {
 		return nil
 	}
-	img, err := art.Decode(p, 2160)
+	b, err := a.th.ReadFile(p)
+	if err != nil {
+		a.status = "theme image " + p + ": " + err.Error()
+		return nil
+	}
+	img, err := art.DecodeReader(bytes.NewReader(b), 2160)
 	if err != nil {
 		a.status = "theme image: " + err.Error()
 		return nil
@@ -363,6 +393,7 @@ func (a *app) Update() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	defer a.moveSound()
+	defer a.trackSel()
 	pollTouch(int(a.px(12 * max(a.touchK, 1))))
 	a.watchPads()
 	if r := theme.Nearest(a.w, a.h); r != a.aspect && a.w > 0 {
@@ -377,6 +408,7 @@ func (a *app) Update() error {
 	if a.now.Add(1)%120 == 0 { // PUFFLAUNCHER_LOG=debug: watch speed and memory on big libraries
 		slog.Debug("perf", "tps", int(ebiten.ActualTPS()), "fps", int(ebiten.ActualFPS()), "art", len(a.arts), "artMB", a.artBytes>>20)
 	}
+	a.idle()
 	if a.busy.Load() {
 		return nil // a game is starting or running; ignore input
 	}
@@ -391,6 +423,10 @@ func (a *app) Update() error {
 		return nil
 	}
 	in := readNav()
+	if a.gal != nil {
+		a.updateGallery(in)
+		return nil
+	}
 	if in.menu {
 		a.openMenu()
 		return nil
@@ -403,6 +439,10 @@ func (a *app) Update() error {
 		return nil
 	}
 	_, _, _, _, hasPane := a.paneRect()
+	if cx, cy := cursorPos(); pressed("media") || hasPane && leftJustPressed() && inRect(a.artRect, cx, cy) {
+		a.openGallery()
+		return nil
+	}
 	if pressed("info") ||
 		(hasPane && leftJustPressed() && a.inPane(cursorPos())) {
 		a.detail, a.paneScroll = !a.detail && len(a.shown) > 0, 0
@@ -477,13 +517,13 @@ func (a *app) Update() error {
 	case a.carousel():
 		a.updateCarousel(in)
 	case in.right:
-		a.sel = move(a.sel, n, a.cols, 1, 0)
+		a.sel = a.moveSel(1, 0)
 	case in.left:
-		a.sel = move(a.sel, n, a.cols, -1, 0)
+		a.sel = a.moveSel(-1, 0)
 	case in.down:
-		a.sel = move(a.sel, n, a.cols, 0, 1)
+		a.sel = a.moveSel(0, 1)
 	case in.up:
-		a.sel = move(a.sel, n, a.cols, 0, -1)
+		a.sel = a.moveSel(0, -1)
 	case in.pgDn:
 		a.sel = min(a.sel+a.cols*a.visibleRows(), max(n-1, 0))
 	case in.pgUp:
@@ -538,14 +578,14 @@ func (a *app) launch() {
 		return
 	}
 	g := a.lib.Games[a.shown[a.sel]] // copy: Command fills GameID/Name, written back when done
-	o, err := library.Opts(a.cfg, g.Sys())
+	o, err := library.Opts(a.cfg, g.Sys(), g.ID)
 	if err != nil {
-		a.status = err.Error() + " (set it in settings: Tab)"
+		a.status = err.Error() + " (set it in settings: " + hint("menu") + ")"
 		return
 	}
 	bin, err := a.bin()
 	if err != nil && g.Sys() == library.ScummVM && o.Core == "" && o.Program == "" { // RetroArch needs scummvm only to detect games in archives
-		a.status = err.Error() + " (set it in settings: Tab)"
+		a.status = err.Error() + " (set it in settings: " + hint("menu") + ")"
 		return
 	}
 	if !a.busy.CompareAndSwap(false, true) {
@@ -624,6 +664,53 @@ func (a *app) syncLib() {
 	}
 }
 
+// fetchSysLogos downloads the logos systems lack into media folder dir (see
+// scrape.SystemLogos) and drops the cached ones, so the new ones show. Not on the UI thread.
+func (a *app) fetchSysLogos(providers []scrape.Provider, systems []string, dir string) (int, error) {
+	n, err := scrape.SystemLogos(context.Background(), providers, systems, dir)
+	if n > 0 {
+		a.mu.Lock()
+		for k, img := range a.sysImgs {
+			if strings.HasPrefix(k, logoKey) {
+				if img != nil {
+					img.Deallocate()
+				}
+				delete(a.sysImgs, k)
+			}
+		}
+		a.mu.Unlock()
+	}
+	return n, err
+}
+
+// scrapeSystems downloads the missing logos of system sys ("" = all) in the background,
+// without looking any game up. Caller holds a.mu.
+func (a *app) scrapeSystems(sys string) {
+	providers := scrape.Providers(a.cfg.Scrapers, a.lib.CacheDir)
+	if !slices.ContainsFunc(providers, func(p scrape.Provider) bool { return p.Name() == "screenscraper" }) {
+		a.status = "System logos come from ScreenScraper: " + cmp.Or(scrape.NotReady(a.cfg.Scrapers, "screenscraper"), "pick it, or all, as the provider")
+		return
+	}
+	if !a.scraping.CompareAndSwap(false, true) {
+		return
+	}
+	systems := []string{sys}
+	if sys == "" {
+		systems = slices.Clone(a.present)
+	}
+	what, dir := cmp.Or(label(sys), "all systems"), a.mediaDir()
+	a.status = "Looking for missing system logos (" + what + ")…"
+	go func() {
+		defer a.scraping.Store(false)
+		n, err := a.fetchSysLogos(providers, systems, dir)
+		msg := fmt.Sprintf("Downloaded %d system logos (%s)", n, what)
+		if err != nil {
+			msg += ": " + err.Error()
+		}
+		a.setStatus(msg)
+	}()
+}
+
 // scrapeArt downloads missing art, manuals, videos and info in the background, with
 // the providers chosen in settings, for the games of system sys ("" = all), or only game
 // one when it is set; force downloads everything again, replacing what was downloaded
@@ -658,21 +745,7 @@ func (a *app) scrapeArt(sys string, one *library.Game, force bool) {
 	dir := a.mediaDir()
 	go func() {
 		defer a.scraping.Store(false)
-		var lastErr error
-		if n, err := scrape.SystemLogos(context.Background(), providers, systems, dir); err != nil {
-			lastErr = err
-		} else if n > 0 {
-			a.mu.Lock()
-			for k, img := range a.sysImgs { // show the new logos
-				if strings.HasPrefix(k, logoKey) {
-					if img != nil {
-						img.Deallocate()
-					}
-					delete(a.sysImgs, k)
-				}
-			}
-			a.mu.Unlock()
-		}
+		_, lastErr := a.fetchSysLogos(providers, systems, dir)
 		found := scrape.Missing(context.Background(), games, artDirs, dir, providers, want, force,
 			func(done, total int, g library.Game) {
 				a.setStatus(fmt.Sprintf("Media %d/%d: looking up %s (%s)…", done+1, total, g.Name, filepath.Base(g.Path)))
@@ -684,9 +757,8 @@ func (a *app) scrapeArt(sys string, one *library.Game, force bool) {
 					lastErr = err
 				}
 				a.status = fmt.Sprintf("Media %d/%d: %s", done, total, g.Name)
-				key := library.MediaFolder(g)
-				for _, o := range a.lib.Games { // reload art and info for every version of this game
-					if library.MediaFolder(o) == key {
+				for _, o := range a.lib.Games { // reload art and info of every game sharing its media
+					if o.Sys() == g.Sys() && library.MediaName(o) == library.MediaName(g) {
 						a.dropArt(o.ID) // frees its images; they reload with the new media
 						delete(a.infos, o.ID)
 					}
@@ -756,7 +828,53 @@ func rect(x0, y0, x1, y1 float64) image.Rectangle {
 	return image.Rect(int(x0), int(y0), int(x1), int(y1))
 }
 
-func measure(s string, f text.Face) (w, h float64) { return text.Measure(s, f, 0) }
+// trackSel notes when another game got selected. Caller holds a.mu.
+func (a *app) trackSel() {
+	if !a.opened || a.sel >= len(a.shown) {
+		return
+	}
+	if id := a.gameAt(a.shown[a.sel]).ID; id != a.selID {
+		a.selID, a.selAt, a.paneTouched = id, time.Now(), false
+	}
+}
+
+// focusSecs is how long the selected game has been selected, in seconds.
+func (a *app) focusSecs() float64 { return time.Since(a.selAt).Seconds() }
+
+// marquee is how far text overflowing its room by over has scrolled t seconds after it got
+// focus: it waits, glides to its end at speed, waits there, and starts over.
+func marquee(over, speed, wait, t float64) float64 {
+	if over <= 0 || speed <= 0 {
+		return 0
+	}
+	t = math.Mod(t, 2*wait+over/speed)
+	return min(max((t-wait)*speed, 0), over)
+}
+
+// title is g's scraped name once its info is loaded, else its file name. Only the cache: it
+// is asked for every game drawn, and reading info off a network share would stall the frame.
+func (a *app) title(g library.Game) string {
+	if gi := a.infos[g.ID]; gi != nil && gi.info.Name != "" {
+		return gi.info.Name
+	}
+	return g.Name
+}
+
+// fitLine fits s on one line w wide in f: whole when it fits; else, when focused, all of it,
+// shifted left by the marquee, for the caller to draw on a clip lw wide; else cut short with "…".
+func (a *app) fitLine(s string, f text.Face, w float64, focused bool) (line string, lw, shift float64) {
+	if tw, _ := measure(s, f); tw <= w {
+		return s, tw, 0
+	} else if focused {
+		return s, w, -marquee(tw-w, a.px(40), 1.5, a.focusSecs())
+	}
+	l := wrap(s, f, w, 1)
+	if len(l) == 0 {
+		return "", 0, 0
+	}
+	lw, _ = measure(l[0], f)
+	return l[0], lw, 0
+}
 
 // dim returns c with alpha a (premultiplied, as ebiten expects).
 func dim(c theme.Color, a uint8) theme.Color {
@@ -789,13 +907,6 @@ func fav(g library.Game) string {
 	return ""
 }
 
-func (a *app) drawText(dst *ebiten.Image, s string, f *text.GoTextFace, x, y float64, c interface{ RGBA() (r, g, b, a uint32) }) {
-	op := &text.DrawOptions{}
-	op.GeoM.Translate(x, y)
-	op.ColorScale.ScaleWithColor(c)
-	text.Draw(dst, s, f, op)
-}
-
 // wrap splits s into at most maxLines lines no wider than w, ending in "…" if cut.
 func wrap(s string, f text.Face, w float64, maxLines int) []string {
 	if maxLines <= 0 {
@@ -803,7 +914,7 @@ func wrap(s string, f text.Face, w float64, maxLines int) []string {
 	}
 	var lines []string
 	cur := ""
-	fits := func(t string) bool { tw, _ := text.Measure(t, f, 0); return tw <= w }
+	fits := func(t string) bool { tw, _ := measure(t, f); return tw <= w }
 	for word := range strings.FieldsSeq(s) {
 		next := strings.TrimSpace(cur + " " + word)
 		if fits(next) || cur == "" {
