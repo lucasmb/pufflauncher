@@ -66,7 +66,7 @@ func loadInfo(dir string, artDirs []string, g library.Game) *gameInfo {
 func (a *app) loadInfos() {
 	var todo []library.Game
 	for _, g := range a.lib.Games {
-		if g.Sys() == a.system && !g.Missing && a.infos[g.ID] == nil {
+		if inGroup(g, a.system, g.Group) && a.infos[g.ID] == nil {
 			todo = append(todo, g)
 		}
 	}
@@ -95,11 +95,24 @@ func (a *app) loadInfos() {
 			}
 		}
 		defer a.loadInfos() // another system opened meanwhile: its games' next
+		a.infosIn()
 		if needsInfo(a.sort) {
-			a.reorder()
 			a.status = "Sorted by " + sortNames[a.sort]
 		}
 	}()
+}
+
+// infosIn reorders the library once its games' info is in: every order uses the scraped
+// titles. A library just opened stays on its first entry, not on the game first by file name.
+// Caller holds a.mu.
+func (a *app) infosIn() {
+	first := a.sel == 0
+	a.reorder()
+	if first {
+		a.sel, a.scroll = 0, 0
+		a.snapCarousel()
+		a.ensureVisible()
+	}
 }
 
 // statusTop is where the status line starts; panes and shelves end above it.
@@ -110,6 +123,17 @@ func (a *app) paneRect() (x, y, w, h float64, ok bool) {
 	if a.detail {
 		pad := a.px(a.th.Pad)
 		return pad, a.gridTop(), float64(a.w) - 2*pad, min(a.statusTop(), a.barTop()) - a.gridTop(), true
+	}
+	if a.th.Pane.Drawer { // slid in from its edge by drawerT, over the games
+		x, y, w, h, ok = a.sidePane()
+		if !ok || a.drawerT < 0.01 {
+			return 0, 0, 0, 0, false
+		}
+		off := (1 - ease(a.drawerT)) * (w + a.px(a.th.Pad))
+		if a.th.Pane.Position == theme.PaneLeft {
+			off = -off
+		}
+		return x + off, y, w, h, true
 	}
 	return a.sidePane()
 }
@@ -126,7 +150,7 @@ func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 	}
 	switch p.Position {
 	case theme.PaneRight, theme.PaneLeft:
-		if p.Size > 1 && float64(a.w) < size*2.5 || float64(a.w)-size < a.px(360) { // too narrow for games beside it
+		if !p.Drawer && (p.Size > 1 && float64(a.w) < size*2.5 || float64(a.w)-size < a.px(360)) { // too narrow for games beside it (a drawer goes over them)
 			return 0, 0, 0, 0, false
 		}
 		if p.Fill { // edge to edge, top to bottom
@@ -177,7 +201,7 @@ func (a *app) inPane(x, y int) bool {
 func (a *app) content() (x0, x1 float64) {
 	x, _, w, _, ok := a.sidePane()
 	switch {
-	case !ok || a.th.Pane.Position == theme.PaneBottom || a.th.Pane.Position == theme.PaneTop:
+	case !ok || a.th.Pane.Drawer || a.th.Pane.Position == theme.PaneBottom || a.th.Pane.Position == theme.PaneTop:
 		return 0, float64(a.w)
 	case a.th.Pane.Position == theme.PaneLeft:
 		return x + w, float64(a.w)
@@ -379,6 +403,9 @@ func (a *app) drawPane(dst *ebiten.Image) {
 			switch sec {
 			case "system": // which system this is: its picture, name, maker and year, and how many games
 				sys := cmp.Or(a.system, g.Sys())
+				if sys == favSys { // the game's own system
+					sys = g.Sys()
+				}
 				si := a.sysInfo(sys)
 				img, logo := a.sysImageOf(sys, cmp.Or(th.Pane.SysImage, th.Systems.Image)), false
 				if l := a.sysLogo(sys); th.Pane.SysLogo && l != nil {
@@ -414,7 +441,9 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				if logo {
 					subY = y + (hh-a.px(th.SmallSize*1.2))/2
 				}
-				a.drawText(dst, sub, a.small, tx, subY, th.Dim)
+				if l := wrap(sub, a.small, x+w-tx-cw-a.px(10), 1); len(l) > 0 { // clear of the count, as the name
+					a.drawText(dst, l[0], a.small, tx, subY, th.Dim)
+				}
 				top := y
 				y += (hh - pillH) / 2
 				pill(x+w-cw, count, false)

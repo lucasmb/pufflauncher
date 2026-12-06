@@ -121,7 +121,8 @@ type item struct {
 	faces []face // front face last
 	over  *face  // drawn on top at opacity overA: the pre-drawn 3D box fading over a turning one
 	overA float32
-	cam   *cam // its own camera (a turning box, seen close up); nil = the ring's
+	cam   *cam    // its own camera (a turning box, seen close up); nil = the ring's
+	near  float64 // 1 in front, falling to 0 a place away: how much of the focus outline it gets
 }
 
 func (a *app) drawCarousel(dst *ebiten.Image) {
@@ -185,6 +186,10 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 
 	base := int(math.Round(a.carPos))
 	lo, hi := slots(n, int(88/ring.Spacing))
+	for k := 1; k <= hi-lo; k++ { // as many again past each end of the ring: their art is in before they come round
+		a.preload(a.gameAt(a.shown[mod(base+hi+k, n)]))
+		a.preload(a.gameAt(a.shown[mod(base+lo-k, n)]))
+	}
 	var items []item
 	for k := lo; k <= hi; k++ {
 		ang := (float64(base+k) - a.carPos) * step
@@ -209,7 +214,8 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			ctr = front.add(v3{r * sin, 0, r * (1 - cos)})
 			ex, ey, in = v3{cos, 0, sin}, v3{0, 1, 0}, v3{-sin, 0, cos}
 		}
-		bright := float32(1 - 0.55*(1-cos)/2) // darker further round the ring
+		near := math.Max(0, 1-math.Abs(ang)/step)
+		bright := float32((1 - 0.55*(1-cos)/2) * (1 - ring.Dim*(1-near))) // darker further round the ring, and beside the front one
 		b := a.artFor(g)
 		turning := i == a.sel && a.flipT > 0
 		img, solid := a.coverImg(g), ring.Boxes == "solid" && !isFolder(g) // folders stand as flat icons
@@ -233,6 +239,9 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			}
 			s := img.Bounds()
 			w, h = fit(float64(s.Dx()) / float64(s.Dy()))
+		case (ring.Art == "disc" || ring.Art == "titlescreen") && b.ring != nil: // else its cover
+			img, solid = b.ring, false
+			w, h = fitIn(img, bw, bh)
 		case ring.Art == "logo" || ring.Art == "marquee":
 			img, solid = b.ring, false
 			if img == nil {
@@ -250,7 +259,7 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 				w, h = fit((sk.front.u1 - sk.front.u0) / (sk.front.v1 - sk.front.v0))
 			}
 		}
-		pop := 1 + (th.Box.Zoom-1)*math.Max(0, 1-math.Abs(ang)/step) // the one in front stands out
+		pop := 1 + (th.Box.Zoom-1)*near // the one in front stands out
 		w, h = w*pop, h*pop
 		// onFloor moves the centre of a box hh tall down so it stands on the ring's floor
 		onFloor := func(hh float64) v3 {
@@ -259,7 +268,7 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			}
 			return ctr.add(ey.mul((bh*pop - hh) / 2))
 		}
-		it := item{i: i, k: base + k - int(math.Round(a.carTarget))}
+		it := item{i: i, k: base + k - int(math.Round(a.carTarget)), near: near}
 		if pre != nil {
 			// the pre-drawn box fades out as the turn starts and back in as it ends, so the
 			// swap between it and the real box is never seen
@@ -335,6 +344,9 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 		if it.over != nil {
 			drawQuad(clip, ic, *it.over, func(float64) float32 { return it.overA })
 		}
+		if ow := a.px(ring.Outline); ow > 0 && it.near > 0.5 && !isFolder(a.gameAt(a.shown[it.i])) {
+			a.focusRing(clip, x0, y0, x1-x0, y1-y0, ow, (it.near-0.5)*2)
+		}
 		hits = append(hits, hitRect{i: it.i, k: it.k, x: x0, y: y0, w: x1 - x0, h: y1 - y0})
 	}
 	if a.ringLabels() { // each sort group's name over its first box, smaller further round the ring
@@ -349,6 +361,17 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 	}
 	slices.Reverse(hits) // nearest first, so clicks pick the box on top
 	a.rects = append(a.rects, hits...)
+}
+
+// focusRing draws the accent outline ow wide around the front game's x, y, w, h, with a soft
+// glow outside it, at strength k (0..1) so it fades in as the game turns to the front.
+func (a *app) focusRing(dst *ebiten.Image, x, y, w, h, ow, k float64) {
+	r := a.px(6)
+	for g := 4.0; g >= 1; g-- { // the glow: wider and fainter going out
+		e := ow * g * 1.5
+		strokeRound(dst, x-e, y-e, w+2*e, h+2*e, r+e, ow*1.5, dim(a.th.Accent, uint8(k*float64(70-14*g))))
+	}
+	strokeRound(dst, x-ow/2, y-ow/2, w+ow, h+ow, r, ow, dim(a.th.Accent, uint8(255*k)))
 }
 
 // drawReflection mirrors face f, standing on the floor line, below it: its bottom 40% upside

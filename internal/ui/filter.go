@@ -41,10 +41,16 @@ func firstGenre(in scrape.Info) string {
 // flat reports whether system sys lists all its games in one library, whatever folder they
 // are in: DOS and ScummVM games are folders themselves, found by their DOSBox config or
 // ScummVM target, so their folders are not browsed. Consoles show folders as entries.
-func flat(sys string) bool { return sys == library.DOS || sys == library.ScummVM }
+func flat(sys string) bool { return sys == library.DOS || sys == library.ScummVM || sys == favSys }
+
+// favSys is the systems page's Favorites entry: every system's favorite games in one library.
+const favSys = "favorites"
 
 // inGroup reports whether g belongs in the library of sys's folder group.
 func inGroup(g library.Game, sys, group string) bool {
+	if sys == favSys {
+		return g.Favorite && !g.Missing
+	}
 	return g.Sys() == sys && (g.Group == group || flat(sys)) && !g.Missing
 }
 
@@ -89,6 +95,11 @@ func filter(games []library.Game, q, sys, group, sort string, info func(library.
 	}
 	// last puts games missing a key (empty) after the rest, keeping name order among them
 	last := func(a, b string, c int) int { return cmp.Or(cmp.Compare(boolInt(a == ""), boolInt(b == "")), c) }
+	// by the name shown (the scraped title, which the file name often differs from): the name
+	// order, and within every other order's groups
+	slices.SortStableFunc(out, func(i, j int) int {
+		return cmp.Compare(strings.ToLower(shownName(games[i], info(games[i]))), strings.ToLower(shownName(games[j], info(games[j]))))
+	})
 	switch sort {
 	case "year":
 		slices.SortStableFunc(out, func(i, j int) int {
@@ -123,7 +134,7 @@ func sortKey(g library.Game, in scrape.Info, sort string, now time.Time) string 
 	}
 	switch sort {
 	case "":
-		if r, _ := utf8.DecodeRuneInString(g.Name); unicode.IsLetter(r) {
+		if r, _ := utf8.DecodeRuneInString(shownName(g, in)); unicode.IsLetter(r) {
 			return string(unicode.ToUpper(r))
 		}
 		return "#"
@@ -162,6 +173,9 @@ func sortKey(g library.Game, in scrape.Info, sort string, now time.Time) string 
 	}
 	return ""
 }
+
+// shownName is the name a game is listed under: its scraped title, else its own (as app.title).
+func shownName(g library.Game, in scrape.Info) string { return cmp.Or(in.Name, g.Name) }
 
 func boolInt(b bool) int {
 	if b {

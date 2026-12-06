@@ -12,10 +12,12 @@ func TestSysItem(t *testing.T) {
 	for _, layout := range theme.SysLayouts {
 		th := theme.Default()
 		th.Systems.Layout = layout
+		th.Box.Zoom = 1.45 // the strip's middle entry grows: still in view, its neighbours pushed aside
 		a := &app{th: th, w: 1280, h: 800, scale: 1}
 		const n = 25
 		top, bottom := a.sysArea()
 		for a.sysSel = range n {
+			a.sysPos = float64(a.sysSel) // the strip settled on it
 			x, y, w, h := a.sysItem(a.sysSel, n)
 			if x < 0 || x+w > float64(a.w) || y < top-1 || y+h > bottom+1 {
 				t.Fatalf("%s: entry %d at %v,%v %vx%v outside %v..%v", layout, a.sysSel, x, y, w, h, top, bottom)

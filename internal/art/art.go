@@ -193,6 +193,9 @@ func Thumb(path string, maxH int, cacheDir string) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
+	if img.Bounds().Dy() < maxH { // not shrunk: a PNG of the same pixels is bigger and slower than the file itself
+		return img, nil
+	}
 	// best effort: without the cached copy it is just decoded again next time
 	if os.MkdirAll(cacheDir, 0o755) == nil {
 		if f, err := os.CreateTemp(cacheDir, "tmp-*"); err == nil {

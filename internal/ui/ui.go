@@ -35,6 +35,7 @@ type app struct {
 	cfg         *config.Config
 	binOverride string // -scummvm flag; wins over cfg.ScummVM, never saved
 	th          theme.Theme
+	thBase      theme.Theme // th before the user's text size, see scaleText
 	menu        menu
 	quit        bool // set from the settings menu; Update ends the app
 
@@ -62,8 +63,11 @@ type app struct {
 	selID       string    // the selected game, by ID (a refilter shifts indexes), since selAt: long
 	selAt       time.Time // titles and the pane's text scroll after a moment on it (see marquee)
 
-	aspect  string // window shape the theme was loaded for, see theme.Nearest
-	sort    string // sorts entry; not saved, so every start is by name
+	aspect  string  // window shape the theme was loaded for, see theme.Nearest
+	sort    string  // sorts entry, kept in cfg.Sort (see setSort)
+	drawer  bool    // the theme's drawer pane is open (or opening), see theme.Pane.Drawer
+	drawerT float64 // 0..1 how far it has slid in
+	sysN    int     // entries on the systems page, as last counted (picks walks every game: not per frame)
 	query   string
 	shown   []int          // indexes into lib.Games after filtering, then into folders past its end (gameAt)
 	folders []library.Game // the open console library's subfolders, see refilter
@@ -179,6 +183,9 @@ func New(lib *library.Library, cfg *config.Config, binOverride string) (ebiten.G
 	if err := applyControls(cfg.Controls); err != nil {
 		slog.Warn("controls", "err", err)
 		a.status = err.Error()
+	}
+	if slices.Contains(sorts, cfg.Sort) {
+		a.sort = cfg.Sort
 	}
 	a.aspect = theme.Nearest(1280, 800) // the window size set below
 	a.applyTheme()
@@ -301,6 +308,13 @@ func (a *app) refilter() {
 	a.snapCarousel()
 }
 
+// setSort orders the library by s (one of sorts), kept for next time. Caller holds a.mu.
+func (a *app) setSort(s string) {
+	a.sort, a.cfg.Sort = s, s
+	a.reorder()
+	a.status = "Sorted by " + sortNames[s]
+}
+
 // reorder refilters after a sort or favorite change, keeping the same game selected.
 func (a *app) reorder() {
 	id := ""
@@ -336,7 +350,12 @@ func (a *app) applyTheme() {
 			src = s
 		}
 	}
-	a.th = th
+	if art := a.cfg.GameArt[a.thName]; th.Layout == theme.Carousel && slices.Contains(theme.RingArts, art) {
+		th.Ring.Art = art // the user's pick in settings (Game art)
+	}
+	a.th, a.thBase = th, th
+	a.scaleText()
+	th = a.th
 	a.font = &text.GoTextFace{Source: src, Size: a.px(th.FontSize)}
 	a.small = &text.GoTextFace{Source: src, Size: a.px(th.SmallSize)}
 	a.countFace = &text.GoTextFace{Source: src}
@@ -456,6 +475,10 @@ func (a *app) Update() error {
 		a.detail = false
 		return nil
 	}
+	if in.back && a.drawer {
+		a.drawer = false
+		return nil
+	}
 	if in.back && a.query == "" {
 		a.leaveLibrary()
 		return nil
@@ -465,9 +488,10 @@ func (a *app) Update() error {
 		return nil
 	}
 	if pressed("sort") {
-		a.sort = sorts[(slices.Index(sorts, a.sort)+1)%len(sorts)]
-		a.reorder()
-		a.status = "Sorted by " + sortNames[a.sort]
+		a.setSort(cycle(sorts, a.sort, 1))
+		if err := a.cfg.Save(); err != nil {
+			a.status = "Could not save settings: " + err.Error()
+		}
 	}
 	if fav, rate := pressed("favorite"), pressed("rate"); fav || rate {
 		a.syncLib()                                                // first, so the save can't undo a terminal scan
@@ -545,7 +569,7 @@ func (a *app) Update() error {
 		a.updateMouse()
 	}
 	if in.ok {
-		a.launch()
+		a.pick()
 	}
 	if pressed("manual") {
 		a.openMedia("manual")
@@ -569,6 +593,16 @@ func (a *app) Update() error {
 }
 
 // launch starts the selected game in the background. Caller holds a.mu.
+// pick is Enter on the selected game: with a drawer theme the first one opens the drawer and
+// the next plays it; else it plays (or opens a folder) at once. Caller holds a.mu.
+func (a *app) pick() {
+	if a.th.Pane.Drawer && !a.drawer && len(a.shown) > 0 && !isFolder(a.gameAt(a.shown[a.sel])) {
+		a.drawer = true
+		return
+	}
+	a.launch()
+}
+
 func (a *app) launch() {
 	if len(a.shown) == 0 {
 		return

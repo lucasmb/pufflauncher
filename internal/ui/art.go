@@ -86,8 +86,8 @@ func (a *app) loadExtras(g library.Game) {
 	dirs, gen, maxH, thumbs := a.artDirs(), a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK), a.thumbDir()
 	bgKinds, bgH, list := a.th.Back.GameArt, a.h, a.list()
 	go func() {
-		artSem <- struct{}{}
-		defer func() { <-artSem }()
+		extrasSem <- struct{}{}
+		defer func() { <-extrasSem }()
 		r := artResult{gen: gen, id: g.ID, b: b, extras: true, neo: g.Sys() == "fbneo" && library.NeoGeo(g.Path)}
 		for _, k := range []struct {
 			kind string
@@ -132,6 +132,10 @@ func (a *app) loadExtras(g library.Game) {
 
 var artSem = make(chan struct{}, 4) // limit concurrent decodes
 
+// extrasSem limits the selected game's extras apart from artSem, so they don't queue behind
+// the preloads of games further along.
+var extrasSem = make(chan struct{}, 2)
+
 // artBudget is the GPU memory art may hold; past it, the games drawn longest ago lose theirs
 // (they reload if they come back). A cover is ~1 MB, a background ~8 MB.
 const artBudget = 256 << 20
@@ -148,7 +152,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 	dirs := a.artDirs()
 	gen, maxH, list := a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK), a.list()
 	if list { // the list draws a small square per row: decoding box-sized art made scrolling slow on phones
-		maxH = int(a.px(a.th.FontSize * 3 * 2.6)) // rowH at full zoom (boxK 3): zooming doesn't reload art
+		maxH = int(a.px(a.thBase.FontSize * 3 * 2.6)) // rowH at full zoom (boxK 3): zooming doesn't reload art
 	}
 	ringKind := ""
 	if a.th.Layout == theme.Carousel && a.th.Ring.Art != "cover" {
@@ -186,6 +190,13 @@ func (a *app) artFor(g library.Game) *boxArt {
 		}
 	}()
 	return b
+}
+
+// preload starts loading g's art before it is drawn, so it is in when g scrolls into view. Caller holds a.mu.
+func (a *app) preload(g library.Game) {
+	if !isFolder(g) {
+		a.artFor(g)
+	}
 }
 
 // upload puts img on the GPU and counts it against the budget.

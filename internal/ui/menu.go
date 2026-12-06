@@ -128,7 +128,7 @@ func (a *app) menuPages() []page {
 	if sys := a.system; sys != "" { // while a system is open: its own theme
 		opts := append([]string{""}, themes...)
 		own := c.SystemThemes[sys]
-		rows = append(rows, row{label: "Theme for " + label(sys), value: "‹ " + cmp.Or(own, "same as above") + " ›",
+		rows = append(rows, row{label: "Theme for " + a.sysInfo(sys).Label, value: "‹ " + cmp.Or(own, "same as above") + " ›",
 			hint: "←→: give this system its own theme, kept for next time", step: func(d int) {
 				if c.SystemThemes == nil {
 					c.SystemThemes = map[string]string{}
@@ -139,16 +139,45 @@ func (a *app) menuPages() []page {
 				a.applyTheme()
 			}})
 	}
+	if a.th.Layout == theme.Carousel { // themes that show one picture per game: which one
+		name := a.thName
+		rows = append(rows, row{label: "Game art (" + name + ")", value: "‹ " + artNames[a.th.Ring.Art] + " ›",
+			hint: "←→: the picture each game shows · turns its download on (Download missing media fetches it); a game without one shows its cover",
+			step: func(d int) {
+				if c.GameArt == nil {
+					c.GameArt = map[string]string{}
+				}
+				art := cycle(theme.RingArts, a.th.Ring.Art, d)
+				c.GameArt[name] = art
+				if art != "cover" && !slices.Contains(c.Scrapers.Extras, art) { // nothing to show until it is downloaded
+					c.Scrapers.Extras = append(c.Scrapers.Extras, art)
+				}
+				a.applyTheme()
+				if art != "cover" {
+					a.status = artNames[art] + " pictures are downloaded by Download missing media; until then games show their cover"
+				}
+			}})
+	}
+	rows = append(rows,
+		row{label: "Sort games by", value: "‹ " + sortNames[a.sort] + " ›", hint: "←→: the library's order (also " + hint("sort") + " in a library) · favorites come first",
+			step: func(d int) { a.setSort(cycle(sorts, a.sort, d)) }},
+		row{label: "Show sort groups", value: onOff[!c.HideSortKey], hint: "Enter: mark where each letter, year, genre… starts",
+			ok: func() { c.HideSortKey = !c.HideSortKey }})
 	zoomVal := fmt.Sprintf("%.0f%%", a.zoom()*100)
 	if c.Zoom < 0 {
 		zoomVal += " (theme)"
 	}
 	setZoom := func(z float64) { c.Zoom = min(max(z, 0), 1) }
+	setText := func(k float64) { c.TextSize = min(max(k, 0.8), 2); a.scaleText() }
 	rows = append(rows, []row{
 		{label: "Library zoom", value: zoomVal, frac: a.zoom(), slide: setZoom,
 			hint: "←→ or click the bar: bigger or smaller games (100% = three to a row) · Ctrl+wheel in a library · Delete: the theme's own",
 			step: func(d int) { setZoom(math.Round(a.zoom()*10+float64(d)) / 10) },
 			del:  func() { c.Zoom = -1 }},
+		{label: "Text size", value: fmt.Sprintf("%.0f%%", a.textK()*100), frac: (a.textK() - 0.8) / 1.2, slide: func(f float64) { setText(0.8 + 1.2*f) },
+			hint: "←→ or click the bar: bigger or smaller text, apart from the zoom · Delete: the theme's own",
+			step: func(d int) { setText(math.Round(a.textK()*20+float64(d)) / 20) },
+			del:  func() { c.TextSize = 0; a.scaleText() }},
 		{label: "Start fullscreen", value: onOff[c.Fullscreen], ok: func() {
 			c.Fullscreen = !c.Fullscreen
 			ebiten.SetFullscreen(c.Fullscreen)
@@ -232,12 +261,7 @@ func (a *app) menuPages() []page {
 			}
 		}})
 	}
-	rows = append(rows,
-		row{label: "Scrape with", value: "‹ " + cmp.Or(sc.Use, "all, in order") + " ›",
-			hint: "←→: pick one provider or all · downloads fill gaps; Media and scanning can replace media",
-			step: func(d int) { sc.Use = uses[(useIdx+d+len(uses))%len(uses)] }},
-	)
-	pages = append(pages, page{"Scraping", rows})
+	settings := rows // shown under the downloads, so all of scraping is on one page
 
 	sys, m := a.menu.scrapeSys, &a.menu
 	targets := append([]string{""}, a.present...)
@@ -270,7 +294,7 @@ func (a *app) menuPages() []page {
 			hint: "←→: download media and rescan for every system, or just one",
 			step: func(d int) { a.menu.scrapeSys, m.confirm = cycle(targets, sys, d), "" }},
 		{label: "Provider", value: "‹ " + cmp.Or(sc.Use, "all, in order") + " ›",
-			hint: "←→: scrape with one provider, or all in the Scraping page's order (the first that has a picture wins)",
+			hint: "←→: scrape with one provider, or all in the order below (the first that has a picture wins)",
 			step: func(d int) { sc.Use, m.confirm = uses[(useIdx+d+len(uses))%len(uses)], "" }},
 		{label: "Media (online)", header: true},
 		{label: "Download missing box art and media", ok: func() { a.closeMenu(); a.scrapeArt(sys, nil, false) },
@@ -286,10 +310,11 @@ func (a *app) menuPages() []page {
 			ok:   confirmed(one, func() { a.scrapeArt(g.Sys(), g, true) }),
 			hint: "Enter twice: look up the selected game again and replace its downloaded media, for all its versions"})
 	}
-	pages = append(pages, page{"Media and scanning", append(rows,
+	rows = append(rows,
 		row{label: "Games (on disk)", header: true},
 		row{label: "Rescan " + cmp.Or(label(sys), "all systems"), ok: func() { a.closeMenu(); a.rescan(sys) },
-			hint: "Enter: find added and removed games of the system picked above · downloads nothing"})})
+			hint: "Enter: find added and removed games of the system picked above · downloads nothing"})
+	pages = append(pages, page{"Media and scraping", append(rows, settings...)})
 	return pages
 }
 
@@ -448,6 +473,10 @@ func coreName(p string) string {
 }
 
 // cycle steps cur through opts; a value not in opts (a typed path) restarts at the first.
+// artNames label theme.RingArts in settings.
+var artNames = map[string]string{"cover": "Cover", "box3d": "3D box", "disc": "Cartridge / disc", "logo": "Title logo",
+	"titlescreen": "Title screen", "marquee": "Marquee"}
+
 func cycle(opts []string, cur string, d int) string {
 	i := max(slices.Index(opts, cur), 0)
 	return opts[(i+d+len(opts))%len(opts)]
@@ -474,6 +503,9 @@ func mask(s string) string {
 
 func (a *app) openMenu() {
 	a.menu = menu{open: true, sel: 1, scrapeSys: a.system}
+	if a.system == favSys {
+		a.menu.scrapeSys = "" // not a system to scrape: all of them
+	}
 	if a.opened && len(a.shown) > 0 && a.shown[a.sel] < len(a.lib.Games) {
 		g := a.lib.Games[a.shown[a.sel]]
 		a.menu.game = &g
@@ -706,7 +738,7 @@ type menuGeom struct{ px, pw, top, bottom, listTop, listBottom, lineH float64 }
 // slider is the horizontal span of a slider row's bar, left of its value.
 func (g menuGeom) slider() (x0, x1 float64) {
 	x1 = g.px + g.pw - g.lineH*4.2
-	return x1 - g.lineH*6, x1
+	return max(x1-g.lineH*6, g.px+g.pw/2), x1 // the right half: big text keeps it off its label
 }
 
 func (a *app) menuGeom() menuGeom {

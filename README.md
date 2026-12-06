@@ -40,8 +40,11 @@ A fast, themeable frontend for ScummVM, DOS and console games, written in Go wit
   on a spin wheel at the right edge that turns clockwise, over the game's fan art), **List**, **Pufftheme** (an
   endless ring of solid 3D boxes with a mirror floor over the game's fan art, or ScreenScraper's 3D box art
   when you have it, the game's logo under it and a ring of system logos on the systems page), **Puff Banner**
-  (Pufftheme under a full-width band with the game's story, logo, details and video) and **Puffshelf** (Retro
-  Shelf with decorations on the shelves).
+  (Pufftheme under a full-width band with the game's story, logo, details and video), **Puffshelf** (Retro
+  Shelf with decorations on the shelves) and **Puff Row** (a sliding row of consoles, then a row of big game
+  pictures, the front one zoomed and outlined; Enter or a click slides its info in from the right, and again
+  plays it). Carousel themes let you pick each game's picture in settings (**Game art**: cover, 3D box,
+  cartridge / disc, title logo, title screen).
 - Box art comes from local files, libretro-thumbnails, ScreenScraper and SteamGridDB.
 - `pack` converts game folders and zips into small `.sqsh` images. Saving space and running small images is
   the point of the project.
@@ -83,12 +86,14 @@ make help                            # test, race, vet, fmt-check, check, cross,
 ```
 
 **Keys:** arrows / D-pad move, Enter / A launches, type to search, Esc clears the search, then goes up out of a
-folder, then back to the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 changes the order (by name,
-year released, rating, genre, recently played; every start is by name). Each group is marked where it starts
+folder, then back to the systems page, Tab / Start opens settings, F11 toggles fullscreen. F6 / L1 (or **Settings → Sort games
+by**) changes the order: by name (the scraped title when there is one), year released, rating, genre, recently played;
+it is kept for next time. Each group is marked where it starts
 (a letter, a year, a number of stars, a genre, or when you last played): in yellow with a black border, on shelves
 and in the grid sideways before its first box, on the carousel over its first box, and in the list at the right. Moving into another group in the list or arcade wheel shows its name big for a
-moment. F7 / R1 marks the selected game as a
-favorite (♥; favorites always come first), and F9 gives it your own rating in half stars, 0.5 to 5 (rating sorts by them before the scraped score). F10 / F12 (or L2 on a pad) switch to the previous / next system without leaving the library. F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
+moment (**Settings → Show sort groups** turns these marks off). F7 / R1 marks the selected game as a
+favorite (♥; favorites always come first, and the systems page gets a **Favorites** entry with every system's
+favorites; F7 there opens it), and F9 gives it your own rating in half stars, 0.5 to 5 (rating sorts by them before the scraped score). F10 / F12 (or L2 on a pad) switch to the previous / next system without leaving the library. F4 / X (or middle-click) turns the selected box over to show its back. F2 / Y opens the selected game's manual and F3 / Select plays its video preview in the system
 viewer. F1 / R2 (or a click on the pane) shows the selected game's info full screen. The pane on the right
 shows the selected game's cover, spine, info, and which media it has.
 
@@ -101,12 +106,14 @@ double-click plays. Drag the carousel to spin it. Right-click opens settings. In
 wheel move between rows, a click changes a setting (on `‹ value ›`, the side you click picks the direction),
 ✕ removes a folder, right-click goes back a page, and a click outside the panel saves and closes.
 
-**Settings** (Tab / Start / right-click) open on a short list of sections: Appearance, Folders, Emulators,
-Scraping, and Media and scanning. Enter opens one, Esc goes back to the list, Tab saves and closes from
-anywhere. *Media and scanning* downloads media, or rescans for games, for every system or just one ("System ‹ … ›"). Scraping
-only ever fetches what is still missing; `pufflauncher scrape -system snes` does the same from a terminal.
+**Settings** (Tab / Start / right-click) open on a short list of sections: Appearance, Controls, Folders, Emulators,
+and Media and scraping. Enter opens one, Esc goes back to the list, Tab saves and closes from
+anywhere. *Media and scraping* downloads media, or rescans for games, for every system or just one ("System ‹ … ›"),
+with the scraper settings below. Scraping only ever fetches what is still missing, and a game is not asked
+again for media no provider had (only "Download all media again" does); `pufflauncher scrape -system snes`
+does the same from a terminal.
 
-**Scraping:** in settings, order the providers (←→ on a provider moves it), pick "Scrape with" (all in order,
+**Scraping:** in settings, order the providers (←→ on a provider moves it), pick the "Provider" (all in order,
 or one), and turn on what to download: spines, manuals (PDF), video previews, and each of ScreenScraper's
 extra images. Manuals, videos, game info and the extras come from ScreenScraper only. Media is saved once
 per game, not per version: "Monkey Island (English)" and "(Spanish)" share one cover, manual and video.

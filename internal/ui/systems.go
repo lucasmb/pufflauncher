@@ -41,9 +41,15 @@ func (a *app) picks() []pick {
 	for _, g := range a.lib.Games {
 		if !g.Missing {
 			counts[g.Sys()]++
+			if g.Favorite {
+				counts[favSys]++
+			}
 		}
 	}
 	var ps []pick
+	if counts[favSys] > 0 { // first, once a game is marked a favorite
+		ps = append(ps, pick{a.sysInfo(favSys).Label, counts[favSys], favSys})
+	}
 	for _, s := range a.present {
 		ps = append(ps, pick{a.sysInfo(s).Label, counts[s], s})
 	}
@@ -52,6 +58,9 @@ func (a *app) picks() []pick {
 
 // sysInfo is system sys's label, maker, year and description: built in, then the theme's [systems.info].
 func (a *app) sysInfo(sys string) theme.SysInfo {
+	if sys == favSys {
+		return theme.SysInfo{Label: "Favorites", Description: "Your favorite games from every system (" + hint("favorite") + " in a library marks one)"}
+	}
 	s, o := library.SystemOf(sys), a.th.Systems.Info[sys]
 	return theme.SysInfo{Label: cmp.Or(o.Label, s.Label), Maker: cmp.Or(o.Maker, s.Maker), Year: cmp.Or(o.Year, s.Year), Description: o.Description}
 }
@@ -105,25 +114,39 @@ func (a *app) sysItem(i, n int) (x, y, w, h float64) {
 		x0 := (float64(a.w) - float64(cols)*(w+g) + g) / 2
 		y0 := follow(h+g, (n+cols-1)/cols, a.sysSel/cols)
 		return x0 + float64(i%cols)*(w+g), y0 + float64(i/cols)*(h+g), w, h
-	case "strip":
+	case "strip": // slides with sysPos; the entry in the middle grows by [box] zoom, pushing its neighbours aside
 		w, h = a.px(th.ItemW), a.px(th.ItemH)
-		return (float64(a.w)-w)/2 + float64(i-a.sysSel)*(w+a.px(th.Gap)), top + (view-h)/2, w, h
+		d := a.sysOff(i, n)
+		grow := (a.th.Box.Zoom - 1) * a.sysNear(i, n)
+		x := float64(a.w)/2 + d*(w+a.px(th.Gap)) + math.Copysign(min(math.Abs(d), 1)*w*(a.th.Box.Zoom-1)/2, d)
+		w, h = w*(1+grow), h*(1+grow)
+		return x - w/2, top + (view-h)/2, w, h
 	}
 	h = a.px(a.th.FontSize * 2.6)
 	w = math.Min(float64(a.w)-2*a.px(a.th.Pad), a.px(560))
 	return (float64(a.w) - w) / 2, follow(h, n, a.sysSel) + float64(i)*h, w, h
 }
 
+// sysOff is how many places entry i of n is from the middle of the strip as it slides
+// (sysPos), the short way round: the strip wraps like the selection does.
+func (a *app) sysOff(i, n int) float64 {
+	d := float64(i) - a.sysPos
+	return d - float64(n)*math.Round(d/float64(max(n, 1)))
+}
+
+// sysNear is 1 for the entry in the middle of the strip, falling to 0 a place away.
+func (a *app) sysNear(i, n int) float64 { return max(0, 1-math.Abs(a.sysOff(i, n))) }
+
 // openGroup shows the library of a.system's group. Caller holds a.mu.
 func (a *app) openGroup(group string) {
-	a.group, a.opened, a.sel, a.scroll, a.scrollY, a.query, a.detail = group, true, 0, 0, 0, "", false
+	a.group, a.opened, a.sel, a.scroll, a.scrollY, a.query, a.detail, a.drawer = group, true, 0, 0, 0, "", false, false
 	a.refilter()
 }
 
 // leaveLibrary goes back from a folder to its system's library, onto that folder, or from a
 // system's library to the systems page. Caller holds a.mu.
 func (a *app) leaveLibrary() {
-	a.flipOn, a.detail = false, false
+	a.flipOn, a.detail, a.drawer = false, false, false
 	if from := a.group; from != "" {
 		a.group, a.query, a.scroll = "", "", 0
 		a.refilter()
@@ -134,7 +157,7 @@ func (a *app) leaveLibrary() {
 		return
 	}
 	a.opened = false
-	a.system, a.sysSel = "", max(slices.Index(a.present, a.system), 0)
+	a.system, a.sysSel = "", max(slices.IndexFunc(a.picks(), func(p pick) bool { return p.system == a.system }), 0)
 	a.syncTheme()
 	a.refilter()
 }
@@ -159,6 +182,7 @@ func (a *app) switchSystem(d int) {
 func (a *app) updateSystems(in nav) {
 	ps := a.picks()
 	n := len(ps)
+	a.sysN = n
 	if n == 0 { // no system folders yet: only settings make sense
 		if in.back || in.ok || rightJustPressed() {
 			a.openMenu()
@@ -204,6 +228,9 @@ func (a *app) updateSystems(in nav) {
 	switch {
 	case rightJustPressed():
 		a.openMenu()
+	case pressed("favorite") && ps[0].system == favSys: // straight to the favorites
+		a.sysSel = 0
+		fallthrough
 	case in.ok || click:
 		a.system = ps[a.sysSel].system
 		a.syncTheme()
@@ -354,6 +381,9 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 			}
 		} else if !sel {
 			bright, txt = 0.35, th.Dim
+		}
+		if layout == "strip" && !th.Systems.Cards { // brightens as it slides into the middle, not at once
+			bright = 0.35 + 0.65*a.sysNear(i, len(ps))
 		}
 		inset, lineH, smallH := a.px(12), a.px(th.FontSize*1.3), a.px(th.SmallSize*1.4)
 		textH := smallH * float64(min(len(meta), 1))

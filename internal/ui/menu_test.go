@@ -143,7 +143,7 @@ func TestMenuPages(t *testing.T) {
 			titles = append(titles, r.label)
 		}
 	}
-	if !slices.Contains(titles, "Controls") || len(titles) != 6 {
+	if !slices.Contains(titles, "Media and scraping") || len(titles) != 5 {
 		t.Fatalf("pages %v", titles)
 	}
 	open := func(title string) {

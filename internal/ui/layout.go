@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
@@ -66,8 +65,8 @@ func (a *app) headroom() float64 {
 }
 
 func (a *app) rowH() float64 {
-	if a.list() {
-		return a.px(a.th.FontSize * a.boxK * 2.6)
+	if a.list() { // zoom sizes the picture; the row still fits the name at the user's text size
+		return a.px(max(a.th.FontSize/a.textK()*a.boxK*2.6, a.th.FontSize*1.8))
 	}
 	if !a.shelf() {
 		return a.px(a.th.TileH*a.boxK + a.th.Gap)
@@ -111,6 +110,21 @@ func (a *app) zoom() float64 {
 	return a.th.Zoom
 }
 
+// textK is the user's text size against the theme's (1 = the theme's).
+func (a *app) textK() float64 {
+	if a.cfg != nil && a.cfg.TextSize > 0 {
+		return min(max(a.cfg.TextSize, 0.8), 2)
+	}
+	return 1
+}
+
+// scaleText sizes the theme's text by textK, apart from the library zoom (which sizes pictures).
+func (a *app) scaleText() {
+	k, b := a.textK(), a.thBase
+	a.th.FontSize, a.th.SmallSize, a.th.Caption, a.th.Count.Size = b.FontSize*k, b.SmallSize*k, b.Caption*k, b.Count.Size*k
+	a.th.Pane.TitleSz, a.th.Pane.TextSz = b.Pane.TitleSz*k, b.Pane.TextSz*k
+}
+
 // fitShelf grows shelf boxes (up to 2×) while the whole library still fits on screen, so a
 // small collection fills the shelves instead of leaving them empty. Based on the library size,
 // not the search results, so boxes don't jump while typing. Zoom then grows boxes and grid
@@ -152,7 +166,7 @@ func (a *app) fitShelf() {
 	if z <= 0 {
 		return
 	}
-	if a.list() { // one column: zoom grows the text, up to 3×
+	if a.list() { // one column: zoom grows the rows' pictures, up to 3×
 		a.boxK = 1 + 2*z
 		return
 	}
@@ -251,11 +265,18 @@ func (a *app) animate() {
 	if a.scrollY += (a.scroll - a.scrollY) * 0.25; math.Abs(a.scroll-a.scrollY) < 0.5 {
 		a.scrollY = a.scroll
 	}
+	want := 0.0 // the drawer slides in (1) or out (0)
+	if a.drawer && a.opened {
+		want = 1
+	}
+	if a.drawerT += (want - a.drawerT) * 0.25; math.Abs(want-a.drawerT) < 0.005 {
+		a.drawerT = want
+	}
 	a.carPos += (a.carTarget - a.carPos) * 0.18
 	if math.Abs(a.carTarget-a.carPos) < 0.001 {
 		a.carPos = a.carTarget
 	}
-	if n := float64(len(a.present)); n > 0 { // the systems ring turns to sysSel the short way round
+	if n := float64(a.sysN); n > 0 { // the systems ring and strip turn to sysSel the short way round
 		d := float64(a.sysSel) - a.sysPos
 		d -= n * math.Round(d/n)
 		if a.sysPos += d * 0.18; math.Abs(d) < 0.001 {
@@ -516,12 +537,19 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 	if bar {
 		vector.FillRect(dst, float32(cx0+pad), float32(barY), float32(cx1-cx0-2*pad), float32(a.px(th.FontSize*1.6)), th.Panel, false)
 		q, col := a.query, th.Text
+		qx, qx1 := cx0+pad+a.px(10), cx1-pad-a.px(10) // the text keeps clear of the count
+		if where == "search" {
+			qx1 -= cw + a.px(16)
+		}
 		if q == "" {
 			q, col = strings.TrimSuffix(a.sysInfo(a.system).Label+" › "+a.group, " › ")+" · sorted by "+sortNames[a.sort]+" · type to search…", th.Dim
+			if l := wrap(q, a.font, qx1-qx, 1); len(l) > 0 {
+				q = l[0]
+			}
 		} else if (time.Now().UnixMilli()/500)%2 == 0 {
 			q += "|"
 		}
-		a.drawText(dst, q, a.font, cx0+pad+a.px(10), barY+a.px(th.FontSize*0.3), col)
+		a.drawText(dst.SubImage(rect(qx, barY, qx1, barY+a.px(th.FontSize*1.6))).(*ebiten.Image), q, a.font, qx, barY+a.px(th.FontSize*0.3), col)
 		if where == "search" {
 			a.drawText(dst, count, a.countFace, cx1-pad-a.px(10)-cw, barY+(a.px(th.FontSize*1.6)-ch)/2, countCol)
 		}
@@ -636,12 +664,11 @@ func (a *app) drawList(dst *ebiten.Image) {
 	clip := dst.SubImage(rect(cx0, a.gridTop()-a.px(4), cx1, a.gridBottom())).(*ebiten.Image)
 	x, w, rh := cx0+a.px(th.Pad), cx1-cx0-a.px(th.Pad*2), a.rowH()
 	h, r, in := rh-a.px(4), a.px(8), a.px(6)
-	f := &text.GoTextFace{Source: a.font.Source, Size: a.px(th.FontSize * a.boxK)}
 	for i, gi := range a.shown {
 		y := a.gridTop() + float64(i)*rh - a.scrollY
 		if y+rh < a.gridTop() || y > a.gridBottom() {
-			if view := a.gridBottom() - a.gridTop(); y+rh >= a.gridTop()-view && y <= a.gridBottom()+view && !isFolder(a.gameAt(gi)) {
-				a.artFor(a.gameAt(gi)) // a screen ahead either way: its art is in by the time it scrolls in
+			if view := a.gridBottom() - a.gridTop(); y+rh >= a.gridTop()-view && y <= a.gridBottom()+view {
+				a.preload(a.gameAt(gi)) // a screen ahead either way: its art is in by the time it scrolls in
 			}
 			continue
 		}
@@ -677,9 +704,9 @@ func (a *app) drawList(dst *ebiten.Image) {
 			lw += kw + a.px(12)
 		}
 		tx := x + in + side + a.px(12)
-		if line, nw, shift := a.fitLine(a.title(g), f, x+w-a.px(28)-lw-tx, i == a.sel); line != "" {
-			_, nh := measure(line, f)
-			a.drawText(clip.SubImage(rect(tx, y, tx+nw, y+h)).(*ebiten.Image), line, f, tx+shift, y+(h-nh)/2, th.Text)
+		if line, nw, shift := a.fitLine(a.title(g), a.font, x+w-a.px(28)-lw-tx, i == a.sel); line != "" {
+			_, nh := measure(line, a.font)
+			a.drawText(clip.SubImage(rect(tx, y, tx+nw, y+h)).(*ebiten.Image), line, a.font, tx+shift, y+(h-nh)/2, th.Text)
 		}
 	}
 }
@@ -704,6 +731,11 @@ func (a *app) drawShelves(dst *ebiten.Image) {
 	for row := range shelves {
 		top := a.gridTop() + float64(row)*a.rowH() - a.scrollY
 		if top+a.rowH() < a.gridTop() || top > a.gridBottom() {
+			if view := a.gridBottom() - a.gridTop(); top+a.rowH() >= a.gridTop()-view && top <= a.gridBottom()+view {
+				for i := a.firstAt(row * a.cols); i < len(a.shown) && a.slot(i) < (row+1)*a.cols; i++ {
+					a.preload(a.gameAt(a.shown[i])) // a screen ahead either way, as in the list
+				}
+			}
 			continue
 		}
 		base := top + a.headroom() + bh // where boxes stand

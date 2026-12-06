@@ -82,6 +82,13 @@ func TestThumb(t *testing.T) {
 	if ents, _ := os.ReadDir(cache); len(ents) != 1 {
 		t.Fatalf("%d files in the cache, want 1", len(ents))
 	}
+	// already smaller than asked (a screen-sized background): read as it is, no copy kept
+	if img, err := Thumb(p, 1000, cache); err != nil || img.Bounds().Dy() != 600 {
+		t.Fatalf("unshrunk: %v %v", err, img)
+	}
+	if ents, _ := os.ReadDir(cache); len(ents) != 1 {
+		t.Fatalf("%d files in the cache after an unshrunk read, want 1", len(ents))
+	}
 }
 
 // An art folder laid out as ES-DE's downloaded_media is read in place: covers by ROM name (a

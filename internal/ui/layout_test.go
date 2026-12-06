@@ -101,6 +101,13 @@ func TestListZoom(t *testing.T) {
 	if a.computeCols() != 1 || a.shelf() || a.boxK != 3 || a.rowH() != 3*small {
 		t.Fatalf("cols %d shelf %v boxK %v rowH %v (was %v)", a.computeCols(), a.shelf(), a.boxK, a.rowH(), small)
 	}
+	// Text size is apart from zoom: bigger text keeps the rows (pictures) until the name needs more room.
+	a.thBase, a.cfg.Zoom, a.cfg.TextSize = th, 0, 1.4
+	a.scaleText()
+	a.fitShelf()
+	if a.th.FontSize != th.FontSize*1.4 || a.rowH() != small {
+		t.Fatalf("text 1.4: font %v rowH %v (was %v)", a.th.FontSize, a.rowH(), small)
+	}
 }
 
 // Sideways spines (SNES) stand up with their left edge at the bottom; upright ones are kept.

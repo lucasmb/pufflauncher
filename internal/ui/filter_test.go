@@ -188,3 +188,61 @@ func TestDividerSlots(t *testing.T) {
 		}
 	}
 }
+
+// The name order is the order of the names shown: scraped titles, not file names; a group's
+// letter is its title's. Favorites gathers every system's favorites.
+func TestSortByTitle(t *testing.T) {
+	gs := []library.Game{{ID: "a", Name: "aaa (USA)", System: library.SNES}, {ID: "b", Name: "bbb (USA)", System: library.SNES},
+		{ID: "c", Name: "Zelda", System: library.SNES, Favorite: true}, {ID: "d", Name: "Doom", System: library.DOS, Favorite: true}}
+	titles := map[string]string{"a": "Zombies", "b": "Aladdin"}
+	info := func(g library.Game) scrape.Info { return scrape.Info{Name: titles[g.ID]} }
+	if got := filter(gs, "", library.SNES, "", "", info); !reflect.DeepEqual(got, []int{2, 1, 0}) {
+		t.Fatalf("by title: %v", got)
+	}
+	if k := sortKey(gs[0], info(gs[0]), "", time.Now()); k != "Z" {
+		t.Fatalf("group of %q: %q", titles["a"], k)
+	}
+	years := map[string]string{"a": "1993", "b": "1993"}
+	yinfo := func(g library.Game) scrape.Info { return scrape.Info{Name: titles[g.ID], Year: years[g.ID]} }
+	if got := filter(gs, "", library.SNES, "", "year", yinfo); !reflect.DeepEqual(got, []int{2, 1, 0}) {
+		t.Fatalf("same year, by title: %v", got)
+	}
+	// a library opened before its titles were read: by file name, on its first entry ("aaa (USA)");
+	// once they are in, it is still on its first entry, now Aladdin, not following aaa to Zombies
+	plain := slices.Clone(gs)
+	plain[2].Favorite = false
+	a0 := &app{lib: &library.Library{Games: plain}, system: library.SNES, opened: true, th: theme.Default(), w: 1280, h: 800, scale: 1, cols: 1, boxK: 1,
+		infos: map[string]*gameInfo{"a": {}, "b": {}, "c": {}}}
+	a0.refilter()
+	for id, n := range titles {
+		a0.infos[id] = &gameInfo{info: scrape.Info{Name: n}}
+	}
+	if a0.infosIn(); a0.sel != 0 || a0.gameAt(a0.shown[0]).ID != "b" {
+		t.Fatalf("after titles came in: sel %d on %v", a0.sel, a0.gameAt(a0.shown[a0.sel]).ID)
+	}
+	if got := filter(gs, "", favSys, "", "", info); !reflect.DeepEqual(got, []int{3, 2}) {
+		t.Fatalf("favorites: %v", got)
+	}
+	a := &app{th: theme.Default(), lib: &library.Library{Games: gs}, present: []string{library.SNES}}
+	if ps := a.picks(); len(ps) != 2 || ps[0].system != favSys || ps[0].count != 2 {
+		t.Fatalf("systems page: %+v", ps)
+	}
+}
+
+// A drawer pane is away until opened, then slides in over the games, which keep the window.
+func TestDrawer(t *testing.T) {
+	th := theme.Default()
+	th.Pane.Drawer = true
+	a := &app{th: th, w: 1280, h: 800, scale: 1, opened: true, cfg: &config.Config{}}
+	if _, _, _, _, ok := a.paneRect(); ok {
+		t.Fatal("drawer shown before it was opened")
+	}
+	a.drawer = true
+	for range 60 {
+		a.animate()
+	}
+	x, _, w, _, ok := a.paneRect()
+	if x0, x1 := a.content(); !ok || x+w > float64(a.w)+0.5 || x0 != 0 || x1 != float64(a.w) {
+		t.Fatalf("open drawer at %v+%v (%v), games %v..%v", x, w, ok, x0, x1)
+	}
+}

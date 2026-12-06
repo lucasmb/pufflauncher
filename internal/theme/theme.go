@@ -196,15 +196,19 @@ type Ring struct {
 	Spacing     float64 `toml:"spacing"`     // degrees between neighbouring boxes on the ring
 	Radius      float64 `toml:"radius"`      // ring radius; bigger is flatter
 	Reflection  float64 `toml:"reflection"`  // 0..1 strength of the mirror image under the boxes
-	Art         string  `toml:"art"`         // box3d, cover, logo or marquee (see RingArts)
+	Art         string  `toml:"art"`         // see RingArts; the user can pick another in settings (Game art)
 	Boxes       string  `toml:"boxes"`       // solid: covers are drawn as 3D boxes (spine on the side); flat: as cards
 	Orientation string  `toml:"orientation"` // horizontal ring, vertical (a drum turning top to bottom) or wheel (a flat spin wheel)
 	Position    string  `toml:"position"`    // vertical and wheel: center, left or right of the window
+	Dim         float64 `toml:"dim"`         // 0..1 darkening of the games beside the front one
+	Outline     float64 `toml:"outline"`     // accent outline around the front game, this wide; 0 = none
 }
 
 // Choices for the carousel settings.
 var (
-	RingArts      = []string{"box3d", "cover", "logo", "marquee"}
+	// RingArts: disc is the cartridge / disc / floppy picture, titlescreen the title screen, logo
+	// the game's title logo; a game without the one picked shows its cover (logo: its name).
+	RingArts      = []string{"cover", "box3d", "disc", "logo", "titlescreen", "marquee"}
 	RingBoxes     = []string{"solid", "flat"}
 	RingOrients   = []string{"horizontal", "vertical", "wheel"}
 	RingPositions = []string{"center", "left", "right"}
@@ -229,6 +233,7 @@ type Pane struct {
 	Image       string  `toml:"image"`        // picture in the theme folder, stretched over the pane in place of the panel colour
 	SysImage    string  `toml:"system_image"` // the "system" section's picture; {system} is its folder name; unset = [systems] image
 	SysLogo     bool    `toml:"system_logo"`  // the "system" section shows the system's logo from ScreenScraper, once downloaded, before system_image
+	Drawer      bool    `toml:"drawer"`       // hidden until a game is picked (Enter, or a click on the selected one), then slides in over the games; picking it again plays it, Back closes it
 	Art         PaneArt `toml:"art"`
 }
 
@@ -449,8 +454,8 @@ func decode(t *Theme, b []byte, where, aspect string) error {
 	if t.Box.Depth < 0 || t.Box.Depth > 0.5 || t.Box.Gloss < 0 || t.Box.Gloss > 1 {
 		return fmt.Errorf("%s/theme.toml: box depth must be 0..0.5 and gloss 0..1", where)
 	}
-	if t.Ring.Spacing < 5 || t.Ring.Spacing > 90 || t.Ring.Radius <= 0 {
-		return fmt.Errorf("%s/theme.toml: carousel spacing must be 5..90 degrees and radius above 0", where)
+	if t.Ring.Spacing < 5 || t.Ring.Spacing > 90 || t.Ring.Radius <= 0 || t.Ring.Dim < 0 || t.Ring.Dim > 1 || t.Ring.Outline < 0 {
+		return fmt.Errorf("%s/theme.toml: carousel spacing must be 5..90 degrees, radius above 0, dim 0..1 and outline 0 or more", where)
 	}
 	switch t.Pane.Position {
 	case PaneRight, PaneLeft, PaneBottom, PaneTop, PaneNone:

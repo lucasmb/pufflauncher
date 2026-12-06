@@ -13,8 +13,12 @@ import (
 )
 
 // groupStart reports whether shown entry i is the first of its sort group (see sortKey), in a
-// list with more than one group: groups are runs, so first and last differ only then.
+// list with more than one group: groups are runs, so first and last differ only then. Never
+// when the user hid the sort keys: then nothing marks the groups.
 func (a *app) groupStart(i int) bool {
+	if a.cfg != nil && a.cfg.HideSortKey {
+		return false
+	}
 	ks := a.keys
 	return i < len(ks) && (i == 0 || ks[i] != ks[i-1]) && ks[0] != ks[len(ks)-1]
 }

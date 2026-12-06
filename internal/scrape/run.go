@@ -72,8 +72,8 @@ func newProvider(name string, s config.Scrapers, cacheDir string) Provider {
 // manuals, videos and extra images as want says, and game info when a provider offers it. Art is looked
 // for in artDirs and the download folder dir (see Dir). force asks for everything again,
 // whatever the game has, replacing the downloaded files (art in the user's own folders stays). start is called before each game is looked up (done
-// games so far) and progress after it; either may be nil.
-// shortcut: games nobody has a cover/spine for are re-queried every run; remember misses if runs get slow.
+// games so far) and progress after it; either may be nil. What every provider was
+// asked for and had none of is not asked again (see Info.Checked), except with force.
 func Missing(ctx context.Context, games []library.Game, artDirs []string, dir string, providers []Provider,
 	want Need, force bool, start func(done, total int, g library.Game), progress func(done, total int, g library.Game, err error)) (found int) {
 	dirs := Dirs(artDirs, dir)
@@ -99,8 +99,8 @@ func Missing(ctx context.Context, games []library.Game, artDirs []string, dir st
 			}
 		}
 		n := Need{
-			Cover:  c == "",
-			Spine:  s == "",
+			Cover:  c == "" && !checked.Cover,
+			Spine:  s == "" && !checked.Spine,
 			Manual: !checked.Manual && !slices.ContainsFunc(dirs, func(d string) bool { return Media(d, g, "manual") != "" }),
 			Video:  !checked.Video && !slices.ContainsFunc(dirs, func(d string) bool { return Media(d, g, "video") != "" }),
 			Info:   !checked.Info || in.Version < infoVersion,

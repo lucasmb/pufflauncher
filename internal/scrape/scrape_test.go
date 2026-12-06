@@ -195,6 +195,24 @@ func TestProvidersAndDownload(t *testing.T) {
 	if ssCalls != before {
 		t.Fatal("checked game re-queried")
 	}
+	// Without local art: the cover and spine nobody has are not asked for again either.
+	bare := Dir(nil, t.TempDir())
+	Missing(ctx, nope, nil, bare, []Provider{ss}, Need{Spine: true}, false, nil, nil)
+	if c := LoadInfo(bare, nope[0]).Checked; !c.Cover || !c.Spine {
+		t.Fatalf("cover/spine not checked: %+v", c)
+	}
+	before = ssCalls
+	Missing(ctx, nope, nil, bare, []Provider{ss}, Need{Spine: true}, false, nil, nil)
+	if ssCalls != before {
+		t.Fatal("game with no art anywhere re-queried")
+	}
+	// A failed lookup (quota) checks nothing: the game is asked for again next run.
+	quota, ss2 := []library.Game{{ID: "quota", Name: "Quota"}}, NewScreenScraper("u", "p") // its own: a quota stops a ScreenScraper for good
+	ss2.DevID, ss2.DevPassword, ss2.Base, ss2.Gap = "d", "dp", srv.URL+"/ss", 0
+	Missing(ctx, quota, nil, bare, []Provider{ss2}, Need{}, false, nil, nil)
+	if c := LoadInfo(bare, quota[0]).Checked; c.any() {
+		t.Fatalf("quota error checked %+v", c)
+	}
 
 	// A folder named in another language is found by ScummVM's own title for its game id.
 	if q := library.Query(library.Game{Name: "Monstruos de Hollywood", Title: "Hollywood: Monsters"}); q != "Hollywood - Monsters" {

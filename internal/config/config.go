@@ -32,8 +32,13 @@ type Config struct {
 	DOSBox        string `toml:"dosbox,omitempty"`
 	Theme         string `toml:"theme"` // theme folder name; "default" is built in
 	// SystemThemes picks another theme for a system (by folder name: "psx"); the rest use Theme.
-	SystemThemes   map[string]string `toml:"system_themes"`
-	Zoom           float64           `toml:"zoom"`            // 0..1 size of the games in a library (1 = three to a row, two where the theme fits fewer); below 0 = the theme's
+	SystemThemes map[string]string `toml:"system_themes"`
+	Zoom         float64           `toml:"zoom"`          // 0..1 size of the games in a library (1 = three to a row, two where the theme fits fewer); below 0 = the theme's
+	TextSize     float64           `toml:"text_size"`     // text size against the theme's, 0.8..2; 0 = the theme's (1)
+	Sort         string            `toml:"sort"`          // library order: "" (name), year, rating, genre or recent
+	HideSortKey  bool              `toml:"hide_sort_key"` // don't mark where each sort group starts
+	// GameArt picks, per theme name, the picture a carousel theme shows for each game (theme.RingArts).
+	GameArt        map[string]string `toml:"game_art"`
 	Fullscreen     bool              `toml:"fullscreen"`      // start the app fullscreen
 	PlayFullscreen bool              `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
 	Mute           bool              `toml:"mute"`            // no UI sounds or video sound; also keeps the audio device closed

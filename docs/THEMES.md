@@ -22,7 +22,7 @@ Where themes are found:
 | Windows | `%AppData%\pufflauncher\themes\<name>\`                    |
 
 Folders added under **Settings → Extra theme folders** are searched too. A theme whose folder name matches a
-built-in (`retro-shelf`, `showcase`, `arcade-wheel`, `list`, `pufftheme`, `puffshelf`, `puffbanner`) replaces it. `default` can't be replaced.
+built-in (`retro-shelf`, `showcase`, `arcade-wheel`, `list`, `pufftheme`, `puffshelf`, `puffbanner`, `puffrow`) replaces it. `default` can't be replaced.
 
 ## 2. Pick it and preview it
 
@@ -91,7 +91,7 @@ folders inside its library.
 [systems]
 layout = "list"     # list:  rows, picture on the left, info on the right
                     # grid:  cards wrapping across the window
-                    # strip: one row of cards, scrolling sideways around the selected one
+                    # strip: one row of cards sliding sideways to the selected one, which grows by [box] zoom
                     # carousel: the library's ring of logos over a mirror floor ([carousel]
                     #   spacing and reflection, [box] zoom), turning the short way round to the selected one
 show = ["image", "label", "count"]   # any of: image, label, maker, year, count, description
@@ -147,7 +147,8 @@ zoom = 0.3   # 0..1, top of the file
 How big the games are in the library: 0 is the sizes the theme sets, 1 grows boxes or grid tiles until three
 fit on a row (tall, narrow spines stop when one shelf fills the view). The user's own **Settings → Appearance →
 Library zoom** (or Ctrl+wheel in a library) wins over the theme's; Delete on that row hands it back to the
-theme. In the list layout zoom grows the text instead, up to 3× `font_size`. The carousel layout has no rows and ignores it.
+theme. In the list layout zoom grows each row's picture, up to 3×. The carousel layout has no rows and ignores it.
+Text has its own setting, **Settings → Appearance → Text size** (80–200% of the theme's sizes), apart from zoom.
 
 ### `[colors]`
 
@@ -231,6 +232,9 @@ art = "box3d"      # box3d:   ScreenScraper's rendered 3D box when the game has 
                    # cover:   always the cover
                    # logo:    the game's logo (ScreenScraper "wheel"); games without one show their name
                    # marquee: the game's marquee banner; same fallback
+                   # disc:    the cartridge / disc / floppy picture; games without one show their cover
+                   # titlescreen: the title screen; same fallback
+                   # The user can pick another in Settings → Game art (kept per theme).
 boxes = "solid"    # solid: covers are drawn as real boxes, with the spine on the side facing you
                    #        (thickness = the [shelf] spine_width : box_width ratio)
                    # flat:  covers are thin cards
@@ -242,7 +246,12 @@ orientation = "horizontal"  # horizontal: the ring turns left/right, with a mirr
 position = "center"         # vertical and wheel: center, left or right of the window. At the
                             # side, far items bend towards that edge, like an arcade wheel
                             # (a wheel at the center has its hub on the right)
+dim = 0                     # 0..1 darkening of the games beside the front one
+outline = 0                 # accent outline (with a soft glow) this wide around the front game; 0 = none
 ```
+
+A huge radius with a small spacing (`radius = 3000`, `spacing = 8`, `boxes = "flat"`) flattens the ring
+into a row, as the built-in Puff Row theme does.
 
 Logos and marquees are fitted inside `box_width` × `box_height`, keeping their shape. So for a wheel
 of logos, set a wide slot, such as `box_width = 380` and `box_height = 140`. Each kind of art
@@ -316,6 +325,8 @@ image = "pane.png"   # a picture stretched over the pane in place of the panel c
 system_image = "logos/{system}.png"   # the system section's picture; unset = [systems] image
 system_logo = false  # true: the system section shows the system's logo from ScreenScraper instead, once
                      # Settings → Download missing media has fetched it (ScreenScraper must be a provider)
+drawer = false       # right or left: hidden until a game is picked (Enter, or a click on a game), then it slides in
+                     # over the games; Enter or a click on that game again plays it, Esc / Back closes it
 
 [pane.art]           # the frame of the art section: the game's picture and its video
 height = 0.7         # share of the pane's height it may take (above 0, up to 1); the frame is 4:3 at the pane's width
@@ -367,7 +378,7 @@ What the selected box does.
 ```toml
 [box]
 flip = true          # F4, X (gamepad) or middle-click turns it over to show its back
-zoom = 1.06          # its size next to the others, 1..2
+zoom = 1.06          # its size next to the others, 1..2 (also the middle entry of a [systems] strip)
 depth = 0            # fronts layout: boxes are solid, this deep (a share of their width, 0..0.5),
                      # each side turned towards the middle of the shelf; 0 = flat covers
 gloss = 0            # 0..1 light caught on glossy box fronts and spines (shelf layouts)

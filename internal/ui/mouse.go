@@ -84,6 +84,18 @@ func (a *app) click(x, y int) {
 		return
 	}
 	i := r.i
+	if a.th.Pane.Drawer && !isFolder(a.gameAt(a.shown[i])) { // a click opens the drawer on the game; one more on it plays it
+		if i == a.sel && a.drawer {
+			a.launch()
+		}
+		a.drawer = true
+		if a.carousel() {
+			a.spin(r.k)
+		} else {
+			a.sel = i
+		}
+		return
+	}
 	if i == a.lastIdx && time.Since(a.lastClk) < 400*time.Millisecond {
 		a.launch()
 	}
