@@ -23,7 +23,6 @@ cards = false            # floating: the ones beside the middle are dimmed
 
 [box]
 zoom = 1.35              # the system in the middle and the game in front grow by this much
-launch = "zoom"
 
 # ---- library ---------------------------------------------------------------
 [shelf]
@@ -31,13 +30,13 @@ box_width = 300         # each game fits this box, in its own shape: landscape b
 box_height = 330
 
 [carousel]
-spacing = 8              # a ring so big and flat it reads as a row
+spacing = 6.2            # a ring so big and flat it reads as a row: one box (300) and a small gap apart
 radius = 3000
-reflection = 0.18
+reflection = 0.12
 art = "cover"            # settings → Game art: cover, 3D box, cartridge / disc, title logo, title screen
 boxes = "flat"
-dim = 0.5                # darken the games beside the front one
-outline = 3              # accent outline and glow around the front one
+dim = 0.55               # darken the games beside the front one
+outline = 2              # accent outline and glow around the front one
 
 # ---- the info drawer -------------------------------------------------------
 [pane]

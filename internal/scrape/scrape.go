@@ -247,6 +247,9 @@ func Media(dir string, g library.Game, kind string) string {
 	if p := art.Kind(dir, g, kind, exts); p != "" {
 		return p
 	}
+	if p := art.Lookup(g.Assets, []string{kind}, exts); g.Assets != "" && p != "" { // a custom game's pictures folder
+		return p
+	}
 	if p := art.Lookup(Folder(dir, g), []string{kind}, exts); p != "" {
 		return p
 	}

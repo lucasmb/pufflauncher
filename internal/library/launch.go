@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -135,6 +136,18 @@ func Opts(c *config.Config, sys, id string) (o LaunchOpts, err error) {
 // it, plus a cleanup func the caller must run after the command exits.
 func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(), error) {
 	noop := func() {}
+	if g.Source == FromCustom {
+		if strings.TrimSpace(g.Command) == "" {
+			return nil, nil, fmt.Errorf("%s has no command: set it in settings (Custom games)", g.Name)
+		}
+		cmd := exec.Command("sh", "-c", g.Command)
+		if runtime.GOOS == "windows" {
+			// shortcut: Go quotes the line for cmd.exe, so a command holding quotes may break; set SysProcAttr.CmdLine if Windows users need them.
+			cmd = exec.Command("cmd", "/C", g.Command)
+		}
+		cmd.Dir = g.Dir
+		return cmd, noop, nil
+	}
 	if CoreRunner != "" && o.Program != "" { // a host app: it finds the game's files itself
 		content, err := GameArg(g.Sys(), g.Path)
 		if err != nil {

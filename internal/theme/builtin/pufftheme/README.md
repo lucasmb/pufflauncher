@@ -19,8 +19,6 @@ pufftheme/
 │   └── OFL.txt                its license
 ├── backgrounds/
 │   └── ambient.jpg            window background: near-black with a warm light behind the middle
-└── _bezels/<system>.png       16:9 bezels per system, ready for when pufflauncher draws bezels (it doesn't
-                               yet); the leading _ keeps them out of the binary
 ```
 
 The systems page uses the built-in controller pictures (`controllers/{system}.png`, shared by every theme). To picture
@@ -29,7 +27,6 @@ Its history goes in `theme.toml` under `[systems.info.<folder name>]`.
 
 ## Credits
 
-- Controller pictures and bezels: system media from [ScreenScraper](https://www.screenscraper.fr), contributed by
-  its community. ScummVM's picture is its ScreenScraper "photo", DOS's is a keyboard.
+- Controller pictures: the built-in ones, from Wikimedia Commons (see `internal/theme/systems/CREDITS.md`).
 - Font: [Google Sans Flex](https://github.com/google/fonts/tree/main/ofl/googlesansflex), SIL Open Font License 1.1.
 - `backgrounds/ambient.jpg` was made for this theme.

@@ -107,8 +107,11 @@ wheel move between rows, a click changes a setting (on `‹ value ›`, the side
 ✕ removes a folder, right-click goes back a page, and a click outside the panel saves and closes.
 
 **Settings** (Tab / Start / right-click) open on a short list of sections: Appearance, Controls, Folders, Emulators,
-and Media and scraping. Enter opens one, Esc goes back to the list, Tab saves and closes from
-anywhere. *Media and scraping* downloads media, or rescans for games, for every system or just one ("System ‹ … ›"),
+Custom games, and Media and scraping. Enter opens one, Esc goes back to the list, Tab saves and closes from
+anywhere. On a first start (no games and no game folders yet) they open on *Get started*: language, game
+folders, and the RetroArch and ScummVM programs with what was found on its own; *Done* looks for games. It is
+listed only until game folders are set, as the other sections hold the same settings.
+Appearance → *Launch animation* turns off the box animation before a game starts (`no_launch_animation`). *Media and scraping* downloads media, or rescans for games, for every system or just one ("System ‹ … ›"),
 with the scraper settings below. Scraping only ever fetches what is still missing, and a game is not asked
 again for media no provider had (only "Download all media again" does); `pufflauncher scrape -system snes`
 does the same from a terminal.
@@ -176,6 +179,10 @@ and its `gamelist.xml` descriptions are read too. Media from older versions is m
 app starts (`pufflauncher migrate-media` does it by hand). See **[docs/MEDIA.md](docs/MEDIA.md)** for the
 layout, using ES-DE's media (`pufflauncher import-esde`), and moving old media.
 
+**Languages:** English and Spanish are built in (Settings → Appearance → Language). To add yours, copy
+`internal/ui/lang/es.toml` to `~/.config/pufflauncher/lang/<code>.toml` and translate it: see
+**[docs/TRANSLATING.md](docs/TRANSLATING.md)**.
+
 **Themes:** see **[docs/THEMES.md](docs/THEMES.md)** for how to make one, with every setting. In short: copy a folder from `internal/theme/builtin/` to `~/.config/pufflauncher/themes/<name>/` and edit
 its `theme.toml`. Besides colors, fonts, images and the layout (`grid`, `spines`, `fronts` or `carousel`), the
 `[pane]` section places the info pane (`right`, `left`, `bottom` or `none`), sets its `size`, and picks which
@@ -225,7 +232,8 @@ the path instead (Tab completes it).
     id of a game installed in Vita3K.
   - **on Android**, the installed apps among DuckStation, PPSSPP, ScummVM, Dolphin (and MMJR/MMJR2),
     NetherSX2/AetherSX2, ARMSX2, EmuCoreX, Play!, M64Plus FZ, Mupen64Plus AE, Flycast, Redream, Kenji-NX
-    (Switch), Vita3K and EmuCoreV. Give each app access to its system's folder once, in its own settings.
+    (Switch), Vita3K, EmuCoreV and Super3 (Sega Model 3). Give each app access to its system's folder once, in its
+    own settings (NetherSX2 is given the file's path and needs none).
 
   One game can have its own: select it, open settings → Emulators, and set *Run this game with* at the top.
 
@@ -247,6 +255,25 @@ the path instead (Tab completes it).
     save into their own folder.
   - `kdialog` or `zenity` provide the folder dialog. Without them, you type paths.
 - **Packing:** `mksquashfs` (squashfs-tools).
+
+**Programs (RetroArch, ScummVM, DOSBox, standalone emulators):** each shows what was found on its own
+(`auto: …`). Enter opens a file dialog to pick another, E types the path (Tab completes it), Delete goes back
+to auto. An AppImage works as it is: picked, it is made runnable (`chmod +x`); and auto-detection finds
+AppImages named after the program (`RetroArch-Linux-x86_64.AppImage`, `Dolphin_Emu-….AppImage`) in
+`~/Applications`, `~/AppImages`, `~/.local/bin` and `~/bin`, as well as programs on `PATH` and flatpaks
+(`org.libretro.RetroArch`). On macOS, picking an `.app` uses the program inside it.
+
+**Custom games** (settings → Custom games) are games pufflauncher can't scan for, each started by a command
+of its own:
+
+- *+ Add system…* makes a system with no folder, such as `steam`; it shows on the systems page. A name ES-DE
+  knows (steam) gets its label ("Valve Steam").
+- Pick a *System* (a custom one or any other), then *+ Add a game…*. Each game has a *Command*, run by the
+  shell (`steam steam://rungameid/1145360`, `~/Games/Celeste/Celeste`, `flatpak run …`), a *Start in folder*,
+  and a *Pictures folder* holding its pictures named by kind: `cover.png`, `fanart.jpg`, `screenshot.png`,
+  `logo.png`, `marquee.png`, `video.mp4`…
+- They are kept in `library.json` (with favorites and play times) and scans leave them as they are; custom
+  systems are `custom_systems` in `config.toml`. Not on Android, which runs no shell commands.
 
 ## Building
 
@@ -371,8 +398,23 @@ Saves always go to a per-game save dir and are never written inside an image.
   names (`box-3D`, `mixrbv2`, `support-2D`…) come from ScreenScraper's docs and other scrapers (ES-DE). Check
   them with a real developer ID and `PUFFLAUNCHER_LOG=debug`.
 - CI builds and runs the tests natively on Linux, macOS and Windows, but the UI isn't tested by hand on macOS or Windows yet.
+- A custom game counts as played while its command runs. `steam steam://rungameid/…` hands the game to Steam and
+  returns at once, so pufflauncher is back (fullscreen, in couch mode) while the game starts. On Windows the
+  command runs through `cmd /C`, and a command holding quotes may break (`shortcut:` comment in `library/launch.go`).
 
 See [ROADMAP.md](ROADMAP.md) for planned features, DOSBox and ROM support, and the Android research notes.
 
 Gamepad button and key icons: [PromptFont](https://shinmera.com/promptfont) by Yukari "Shinmera" Hafner, SIL Open Font
 License 1.1 (`internal/ui/promptfont/LICENSE.txt`).
+
+## License
+
+pufflauncher is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version. See [LICENSE](LICENSE); the licenses of the Go modules built into it are in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) (`make notices` regenerates it after a dependency changes).
+
+Bundled art and fonts keep their own licenses: the system pictures are listed with theirs in
+`internal/theme/systems/CREDITS.md`, and the fonts carry the SIL Open Font License next to them. pufflauncher is not
+affiliated with Nintendo, Sony, Sega or any other console maker; their names and logos are trademarks of their
+owners, used only to say which system is which. No games or BIOS files are included.

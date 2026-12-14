@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"time"
 
@@ -119,11 +118,11 @@ func abs(v int) int { return v * sign(v) }
 // zoomBy changes the library zoom by d (of 0..1), saving the settings if save is set.
 func (a *app) zoomBy(d float64, save bool) {
 	a.cfg.Zoom = min(max(a.zoom()+d, 0), 1)
-	a.status = fmt.Sprintf("Zoom %.0f%%", a.cfg.Zoom*100)
+	a.status = trf("Zoom %.0f%%", a.cfg.Zoom*100)
 	if !save {
 		return
 	}
 	if err := a.cfg.Save(); err != nil {
-		a.status = "Could not save settings: " + err.Error()
+		a.status = trf("Could not save settings: %s", err)
 	}
 }

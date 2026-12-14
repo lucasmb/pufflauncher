@@ -9,7 +9,6 @@
 # Folder layout (every path below is relative to this folder):
 #   fonts/                 Google Sans Flex (SIL OFL 1.1, see fonts/OFL.txt)
 #   backgrounds/           the window background, behind games without fan art
-#   _bezels/               16:9 bezel per system, from ScreenScraper (not drawn yet; _ keeps them out of the binary)
 name = "Pufftheme"
 layout = "carousel"
 font = "fonts/GoogleSansFlex.ttf"

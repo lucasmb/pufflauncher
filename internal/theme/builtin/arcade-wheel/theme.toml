@@ -21,7 +21,6 @@ boxes = "flat"
 [box]
 zoom = 1.15       # the logo in front stands out
 flip = false      # logos have no back
-launch = "zoom"
 
 [background]
 game_art = ["fanart", "screenshot"]

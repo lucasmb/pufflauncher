@@ -15,7 +15,14 @@ import (
 
 // sorts are the library orders F6 cycles through, with their labels. Favorites always come first.
 var sorts = []string{"", "year", "rating", "genre", "recent"}
-var sortNames = map[string]string{"": "name", "year": "year released", "rating": "rating", "genre": "genre", "recent": "recently played"}
+var sortNames = map[string]string{"": n("name"), "year": n("year released"), "rating": n("rating"), "genre": n("genre"), "recent": n("recently played")}
+
+// sortWays name each sort's two ways round: its own, then reversed (Config.SortReverse).
+var sortWays = map[string][2]string{"": {n("A–Z"), n("Z–A")}, "year": {n("oldest first"), n("newest first")},
+	"rating": {n("best first"), n("lowest first")}, "genre": {n("A–Z"), n("Z–A")}, "recent": {n("latest first"), n("earliest first")}}
+
+// sortUp reports whether sort, reversed or not, lists its values going up (A before Z, 1990 before 2000).
+func sortUp(sort string, rev bool) bool { return (sort == "rating" || sort == "recent") == rev }
 
 // needsInfo reports whether sort orders games by their scraped info.
 func needsInfo(sort string) bool { return sort == "year" || sort == "rating" || sort == "genre" }
@@ -83,10 +90,13 @@ func folders(games []library.Game, sys string) []library.Game {
 }
 
 // filter returns indexes of the games of system sys's group whose name or id contains
-// every word of q, favorites first, then in the order sort names; info is a game's scraped
-// info for the sorts that need it (games without it go last). games are already sorted by
-// name. Missing games (not found by the last scan) are left out.
+// every word of q, favorites first, then in the order sort names ("-year": the other way
+// round); info is a game's scraped info for the sorts that need it. Games without the sort's
+// value (no year, unrated, never played) go last either way. Missing games (not found by the
+// last scan) are left out.
 func filter(games []library.Game, q, sys, group, sort string, info func(library.Game) scrape.Info) []int {
+	sort, rev := strings.CutPrefix(sort, "-")
+	dir := 1 - 2*boolInt(rev) // flips the sort's own comparison only, never where the games without a value go
 	var out []int
 	for i, g := range games {
 		if inGroup(g, sys, group) && matches(g.Name+" "+g.ID, q) {
@@ -97,26 +107,34 @@ func filter(games []library.Game, q, sys, group, sort string, info func(library.
 	last := func(a, b string, c int) int { return cmp.Or(cmp.Compare(boolInt(a == ""), boolInt(b == "")), c) }
 	// by the name shown (the scraped title, which the file name often differs from): the name
 	// order, and within every other order's groups
+	byName := 1
+	if sort == "" {
+		byName = dir
+	}
 	slices.SortStableFunc(out, func(i, j int) int {
-		return cmp.Compare(strings.ToLower(shownName(games[i], info(games[i]))), strings.ToLower(shownName(games[j], info(games[j]))))
+		return byName * cmp.Compare(strings.ToLower(shownName(games[i], info(games[i]))), strings.ToLower(shownName(games[j], info(games[j]))))
 	})
 	switch sort {
 	case "year":
 		slices.SortStableFunc(out, func(i, j int) int {
 			a, b := info(games[i]).Year, info(games[j]).Year
-			return last(a, b, cmp.Compare(a, b))
+			return last(a, b, dir*cmp.Compare(a, b))
 		})
 	case "rating": // best first
 		slices.SortStableFunc(out, func(i, j int) int {
-			return cmp.Compare(score(games[j], info(games[j])), score(games[i], info(games[i])))
+			a, b := score(games[i], info(games[i])), score(games[j], info(games[j]))
+			return cmp.Or(cmp.Compare(boolInt(a < 0), boolInt(b < 0)), dir*cmp.Compare(b, a))
 		})
 	case "genre":
 		slices.SortStableFunc(out, func(i, j int) int {
 			a, b := firstGenre(info(games[i])), firstGenre(info(games[j]))
-			return last(a, b, cmp.Compare(a, b))
+			return last(a, b, dir*cmp.Compare(a, b))
 		})
-	case "recent":
-		slices.SortStableFunc(out, func(i, j int) int { return cmp.Compare(games[j].LastPlayed, games[i].LastPlayed) })
+	case "recent": // latest first
+		slices.SortStableFunc(out, func(i, j int) int {
+			a, b := games[i].LastPlayed, games[j].LastPlayed
+			return cmp.Or(cmp.Compare(boolInt(a == 0), boolInt(b == 0)), dir*cmp.Compare(b, a))
+		})
 	}
 	slices.SortStableFunc(out, func(i, j int) int { return cmp.Compare(boolInt(games[j].Favorite), boolInt(games[i].Favorite)) })
 	return out
@@ -128,9 +146,9 @@ func filter(games []library.Game, q, sys, group, sort string, info func(library.
 func sortKey(g library.Game, in scrape.Info, sort string, now time.Time) string {
 	switch {
 	case isFolder(g):
-		return "Folders"
+		return tr("Folders")
 	case g.Favorite:
-		return "Favorites"
+		return tr("Favorites")
 	}
 	switch sort {
 	case "":
@@ -142,34 +160,35 @@ func sortKey(g library.Game, in scrape.Info, sort string, now time.Time) string 
 		if len(in.Year) >= 4 {
 			return in.Year[:4]
 		}
-		return cmp.Or(in.Year, "Year unknown")
+		return cmp.Or(in.Year, tr("Year unknown"))
 	case "rating":
 		s := score(g, in)
 		if s < 0 {
-			return "Unrated"
+			return tr("Unrated")
 		}
 		n := int(s/4 + 0.5) // out of 5, as the pane's stars
 		if n == 1 {
-			return "1 star"
+			return tr("1 star")
 		}
-		return strconv.Itoa(n) + " stars"
+		return trf("%d stars", n)
 	case "genre":
 		if f := firstGenre(in); f != "" {
-			return strings.ToUpper(f[:1]) + f[1:]
+			r, n := utf8.DecodeRuneInString(f) // "éducatif": a whole letter, not its first byte
+			return string(unicode.ToUpper(r)) + f[n:]
 		}
-		return "No genre"
+		return tr("No genre")
 	case "recent":
 		switch d := now.Sub(time.Unix(g.LastPlayed, 0)); {
 		case g.LastPlayed == 0:
-			return "Never played"
+			return tr("Never played")
 		case d < 24*time.Hour:
-			return "Today"
+			return tr("Today")
 		case d < 7*24*time.Hour:
-			return "This week"
+			return tr("This week")
 		case d < 31*24*time.Hour:
-			return "This month"
+			return tr("This month")
 		}
-		return "Earlier"
+		return tr("Earlier")
 	}
 	return ""
 }

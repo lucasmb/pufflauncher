@@ -74,10 +74,8 @@ func TestFolders(t *testing.T) {
 		{ID: "c", Name: "Chrono", System: "snes", Group: "translations"},
 		{ID: "d", Name: "Doom", System: library.DOS, Group: "shareware"},
 	}
-	a := &app{cfg: &config.Config{}, lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: theme.Default(), cols: 1}
-	a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
+	a := &app{cfg: &config.Config{}, lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: theme.Default(), cols: 1, infos: infosRead(games)}
 	a.refilter()
-	a.mu.Unlock()
 	var names []string
 	for _, gi := range a.shown {
 		names = append(names, a.gameAt(gi).Name)
@@ -99,9 +97,7 @@ func TestFolders(t *testing.T) {
 		t.Fatal("back from a library goes to the systems page")
 	}
 	a.system, a.opened = library.DOS, true
-	a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
 	a.refilter()
-	a.mu.Unlock()
 	if len(a.shown) != 1 || a.gameAt(a.shown[0]).Name != "Doom" {
 		t.Fatalf("dos: %v", a.shown)
 	}
@@ -165,10 +161,8 @@ func TestDividerSlots(t *testing.T) {
 	}
 	th := theme.Default()
 	th.Layout = theme.Spines
-	a := &app{cfg: &config.Config{}, lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: th, cols: 4}
-	a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
+	a := &app{cfg: &config.Config{}, lib: &library.Library{Games: games}, system: "snes", opened: true, scale: 1, w: 1280, h: 800, th: th, cols: 4, infos: infosRead(games)}
 	a.refilter()
-	a.mu.Unlock()
 	// places, 4 to a row:  |A Aa Ab Ac / |B Ba Bb |C / Ca
 	if !slices.Equal(a.slotOf, []int{1, 2, 3, 5, 6, 8}) || a.nSlots() != 9 || a.firstAt(4) != 3 || !a.tall {
 		t.Fatalf("slots %v n %d tall %v", a.slotOf, a.nSlots(), a.tall)
@@ -244,5 +238,43 @@ func TestDrawer(t *testing.T) {
 	x, _, w, _, ok := a.paneRect()
 	if x0, x1 := a.content(); !ok || x+w > float64(a.w)+0.5 || x0 != 0 || x1 != float64(a.w) {
 		t.Fatalf("open drawer at %v+%v (%v), games %v..%v", x, w, ok, x0, x1)
+	}
+}
+
+// infosRead is every game's info as already read, so refilter starts no background reader
+// that would reorder the list while a test looks at it.
+func infosRead(games []library.Game) map[string]*gameInfo {
+	m := map[string]*gameInfo{}
+	for _, g := range games {
+		m[g.ID] = &gameInfo{}
+	}
+	return m
+}
+
+// Reversed, a sort flips its own order only: favorites stay first, games without the sort's
+// value stay last, and games of the same value stay A–Z.
+func TestSortReverse(t *testing.T) {
+	gs := []library.Game{{ID: "a", Name: "A", System: library.SNES}, {ID: "b", Name: "B", System: library.SNES},
+		{ID: "c", Name: "C", System: library.SNES}, {ID: "d", Name: "D", System: library.SNES},
+		{ID: "e", Name: "E", System: library.SNES, Favorite: true}}
+	years := map[string]string{"a": "1995", "b": "1990", "c": "1995", "e": "1980"}
+	info := func(g library.Game) scrape.Info { return scrape.Info{Year: years[g.ID]} }
+	for _, c := range []struct {
+		sort string
+		want []int
+	}{
+		{"year", []int{4, 1, 0, 2, 3}}, {"-year", []int{4, 0, 2, 1, 3}}, {"-", []int{4, 3, 2, 1, 0}},
+	} {
+		if got := filter(gs, "", library.SNES, "", c.sort, info); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: %v, want %v", c.sort, got, c.want)
+		}
+	}
+	gs[0].Stars, gs[1].Stars = 4, 2 // c and d unrated
+	if got := filter(gs, "", library.SNES, "", "-rating", info); !reflect.DeepEqual(got, []int{4, 1, 0, 2, 3}) {
+		t.Errorf("-rating: %v", got)
+	}
+	gs[2].LastPlayed, gs[3].LastPlayed = 100, 200 // a and b never played
+	if got := filter(gs, "", library.SNES, "", "-recent", info); !reflect.DeepEqual(got, []int{4, 2, 3, 0, 1}) {
+		t.Errorf("-recent: %v", got)
 	}
 }

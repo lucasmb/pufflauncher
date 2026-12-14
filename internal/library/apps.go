@@ -3,10 +3,11 @@ package library
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/lucasmb/pufflauncher/internal/scummvm"
 )
 
 // App is a standalone emulator pufflauncher knows how to start, as ES-DE's Linux rules do.
@@ -57,27 +58,9 @@ func appOf(sys, name string) (App, bool) {
 
 func isApp(sys, name string) bool { _, ok := appOf(sys, name); return ok }
 
-// FindApp is where app's program is installed, or "".
-// shortcut: PATH and Linux flatpaks only; on macOS/Windows set the standalone program's path in settings.
-func FindApp(app App) string {
-	home, _ := os.UserHomeDir()
-	for _, b := range app.Bins {
-		if p, err := exec.LookPath(b); err == nil {
-			return p
-		}
-		for _, d := range []string{"/var/lib/flatpak/exports/bin", filepath.Join(home, ".local/share/flatpak/exports/bin")} {
-			if p := filepath.Join(d, b); isExec(p) {
-				return p
-			}
-		}
-	}
-	return ""
-}
-
-func isExec(p string) bool {
-	fi, err := os.Stat(p)
-	return err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0
-}
+// FindApp is where app's program is installed, or "" (see scummvm.FindProgram).
+// shortcut: PATH, Linux flatpaks and AppImages only; on macOS/Windows set the standalone program's path in settings.
+func FindApp(app App) string { return scummvm.FindProgram(app.Bins...) }
 
 // InstalledApps are the names of sys's known apps installed here.
 func InstalledApps(sys string) (names []string) {
@@ -90,11 +73,10 @@ func InstalledApps(sys string) (names []string) {
 }
 
 // appArgs are the arguments a standalone program of sys takes before the game: a known app's,
-// matched by its file name, so a typed path to dolphin-emu still gets -b -e.
+// matched by its file name, so a typed path to dolphin-emu, or a Vita3K AppImage, still gets them.
 func appArgs(sys, program string) []string {
-	base := strings.TrimSuffix(filepath.Base(program), ".exe")
 	for _, a := range Apps[sys] {
-		if slices.Contains(a.Bins, base) {
+		if slices.ContainsFunc(a.Bins, func(b string) bool { return scummvm.ProgramIs(program, b) }) {
 			return a.Args
 		}
 	}

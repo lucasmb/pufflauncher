@@ -81,6 +81,7 @@ jobs:
             cgo=0; [ "$os" = linux ] && cgo=1 # Linux needs cgo for GL/X11; macOS doesn't
             CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldf" -o "dist/$name" ./cmd/pufflauncher
           done
+          cp LICENSE THIRD_PARTY_NOTICES.txt dist/ # GPL and the bundled modules' licenses go with the binaries
           ls -l dist
       - name: Smoke test (native binary starts and reports its version)
         run: ./dist/pufflauncher-*-$(go env GOARCH)$(go env GOEXE) version

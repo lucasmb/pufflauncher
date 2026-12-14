@@ -234,14 +234,16 @@ func run(args []string) error {
 		if g == nil {
 			return fmt.Errorf("unknown game %q", rf.Arg(0))
 		}
-		o, err := library.Opts(cfg, g.Sys(), g.ID)
-		if err != nil {
-			return err
+		var o library.LaunchOpts
+		if g.Source != library.FromCustom { // a custom game runs its own command
+			if o, err = library.Opts(cfg, g.Sys(), g.ID); err != nil {
+				return err
+			}
 		}
 		o.ForceExtract, o.Extra = *extract, launchArgs(cfg)
 		o.Progress = func(n string) { fmt.Fprintln(os.Stderr, "extract:", n) }
 		bin, err := findBin()
-		if err != nil && g.Sys() == library.ScummVM && o.Core == "" { // RetroArch needs scummvm only to detect games in archives
+		if err != nil && g.Sys() == library.ScummVM && o.Core == "" && g.Source != library.FromCustom { // RetroArch needs scummvm only to detect games in archives
 			return err
 		}
 		g.LastPlayed = time.Now().Unix()

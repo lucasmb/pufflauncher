@@ -75,7 +75,7 @@ func (a *app) loadInfos() {
 	}
 	a.infoLoading = true
 	if needsInfo(a.sort) {
-		a.status = fmt.Sprintf("Reading info of %d games to sort them…", len(todo))
+		a.status = trf("Reading info of %d games to sort them…", len(todo))
 	}
 	dir, dirs := a.mediaDir(), a.artDirs()
 	go func() {
@@ -97,7 +97,7 @@ func (a *app) loadInfos() {
 		defer a.loadInfos() // another system opened meanwhile: its games' next
 		a.infosIn()
 		if needsInfo(a.sort) {
-			a.status = "Sorted by " + sortNames[a.sort]
+			a.status = trf("Sorted by %s", a.sortLabel())
 		}
 	}()
 }
@@ -419,7 +419,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 					continue
 				}
 				tx := x
-				count := fmt.Sprintf("%d games", a.libTotal())
+				count := trf("%d games", a.libTotal())
 				cw, _ := measure(count, a.small)
 				cw += a.px(18)
 				if img != nil {
@@ -489,9 +489,9 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				}
 				sub := []string{strings.TrimPrefix(sourceLabel(g), fav(g))} // the heart is by the name
 				if isFolder(g) {
-					sub = append(sub, fmt.Sprintf("%d games", a.folderCount(g.Group)))
+					sub = append(sub, trf("%d games", a.folderCount(g.Group)))
 				} else {
-					for _, s := range []string{in.Year, mediumLabels[a.mediumFor(g)]} {
+					for _, s := range []string{in.Year, tr(mediumLabels[a.mediumFor(g)])} {
 						if s != "" {
 							sub = append(sub, s)
 						}
@@ -525,7 +525,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 					}
 					var parts []string
 					if g.Stars > 0 {
-						parts = append(parts, "yours")
+						parts = append(parts, tr("yours"))
 					}
 					if err == nil {
 						parts = append(parts, fmt.Sprintf("%.1f", sc/2))
@@ -543,7 +543,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				}
 				y += a.px(6)
 			case "details":
-				rows := [][2]string{{"Genre", in.Genre}, {"Players", in.Players}, {"Developer", in.Developer}, {"Publisher", in.Publisher}, {"Path", gamePath(g)}}
+				rows := [][2]string{{tr("Genre"), in.Genre}, {tr("Players"), in.Players}, {tr("Developer"), in.Developer}, {tr("Publisher"), in.Publisher}, {tr("Path"), gamePath(g)}}
 				lw, any := 0.0, false
 				for _, r := range rows {
 					if tw, _ := measure(r[0], f); r[1] != "" {
@@ -553,13 +553,13 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				if !any {
 					continue
 				}
-				heading("DETAILS")
+				heading(tr("DETAILS"))
 				for _, r := range rows {
 					if r[1] == "" {
 						continue
 					}
 					lines := wrap(r[1], f, w-lw-a.px(14), 2)
-					if r[0] == "Path" { // one line, cut on the left: the game's own folder is the end
+					if r[0] == tr("Path") { // one line, cut on the left: the game's own folder is the end
 						lines = []string{fitLeft(r[1], f, w-lw-a.px(14))}
 					}
 					for i, l := range lines {
@@ -574,12 +574,12 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				}
 				y += a.px(8)
 			case "media":
-				heading("MEDIA")
+				heading(tr("MEDIA"))
 				cx, gap, rowH := x, a.px(6), a.px(th.SmallSize*1.75)
 				for _, m := range []struct {
 					label string
 					have  bool
-				}{{strings.TrimSpace(hint("manual") + " Manual"), gi.manual != ""}, {strings.TrimSpace(hint("video") + " Video"), gi.video != ""}, {"Spine", b.spine != nil}, {"Box back", b.back != nil}, {"Mix", b.mix != nil}} {
+				}{{strings.TrimSpace(hint("manual") + " " + tr("Manual")), gi.manual != ""}, {strings.TrimSpace(hint("video") + " " + tr("Video")), gi.video != ""}, {tr("Spine"), b.spine != nil}, {tr("Box back"), b.back != nil}, {tr("Mix"), b.mix != nil}} {
 					tw, _ := measure(m.label, a.small)
 					if cx > x && cx+tw+a.px(18) > x+w { // next row
 						cx, y = x, y+rowH+gap
@@ -594,7 +594,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				if in.Description == "" {
 					continue
 				}
-				heading("ABOUT")
+				heading(tr("ABOUT"))
 				for _, l := range wrap(in.Description, f, w, math.MaxInt) {
 					if !fits(textH) {
 						break sectionLoop
@@ -637,18 +637,18 @@ func (a *app) openMedia(kind string) {
 	gi := a.infoFor(g)
 	p := map[string]string{"manual": gi.manual, "video": gi.video}[kind]
 	if p == "" {
-		a.status = "No " + kind + " for " + g.Name + " — turn it on in settings (" + hint("menu") + ") and download missing media"
+		a.status = trf(map[string]string{"manual": n("No manual for %s — turn it on in settings (%s) and download missing media"), "video": n("No video for %s — turn it on in settings (%s) and download missing media")}[kind], g.Name, hint("menu"))
 		return
 	}
 	if ebiten.IsFullscreen() {
 		ebiten.SetFullscreen(false) // or the viewer opens hidden behind the window
 	}
-	a.status = "Opening " + kind + "…"
+	a.status = tr(map[string]string{"manual": n("Opening manual…"), "video": n("Opening video…")}[kind])
 	go func() {
 		slog.Info("open media", "kind", kind, "path", p)
 		if err := OpenMedia(kind, p); err != nil {
 			slog.Warn("open media", "path", p, "err", err)
-			a.setStatus("Could not open " + kind + ": " + err.Error())
+			a.setStatus(trf("Could not open %s: %s", tr(kind), err))
 		}
 	}()
 }
@@ -699,7 +699,7 @@ func (a *app) applyIcon() error {
 // gamePath is where g is on disk, with the home folder as ~, or its ScummVM target.
 func gamePath(g library.Game) string {
 	if g.Source == library.FromTarget {
-		return "ScummVM target " + g.Path
+		return trf("ScummVM target %s", g.Path)
 	}
 	if h, err := os.UserHomeDir(); err == nil && h != "" && strings.HasPrefix(g.Path, h+string(filepath.Separator)) {
 		return "~" + g.Path[len(h):]

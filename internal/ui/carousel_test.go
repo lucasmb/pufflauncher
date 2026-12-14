@@ -48,3 +48,40 @@ func TestEvictArt(t *testing.T) {
 		t.Fatal("evicted the wrong ones: want oldest first")
 	}
 }
+
+// loadExtras sends its parts as they are ready: only the pane's part marks the extras done,
+// and a load skipped for a newer selection is asked for again when the game is reselected.
+func TestDrainExtrasParts(t *testing.T) {
+	b := &boxArt{extrasAsked: true}
+	a := &app{arts: map[string]*boxArt{"g": b}, artCh: make(chan artResult, 4)}
+	a.artCh <- artResult{id: "g", b: b, extras: true} // background / big cover part
+	if a.drainArt(); b.extrasDone {
+		t.Fatal("done before the pane's part")
+	}
+	a.artCh <- artResult{id: "g", b: b, extras: true, done: true}
+	if a.drainArt(); !b.extrasDone {
+		t.Fatal("pane's part did not mark it done")
+	}
+	a.artCh <- artResult{id: "g", b: b, extras: true, stale: true}
+	if a.drainArt(); b.extrasAsked || a.arts["g"] != b {
+		t.Fatal("a skipped load must be asked again, keeping the game's art")
+	}
+}
+
+// Covers on screen load before preloads, newest first in each.
+func TestLoadQueueOrder(t *testing.T) {
+	q := &loadQueue{}
+	var got []string
+	for _, j := range []struct {
+		now  bool
+		name string
+	}{{false, "ahead1"}, {true, "now1"}, {false, "ahead2"}, {true, "now2"}} {
+		q.push(j.now, func() { got = append(got, j.name) }) // no workers: run below by hand
+	}
+	for job := q.pop(); job != nil; job = q.pop() {
+		job()
+	}
+	if fmt.Sprint(got) != "[now2 now1 ahead2 ahead1]" {
+		t.Fatalf("order %v", got)
+	}
+}

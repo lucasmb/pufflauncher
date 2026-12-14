@@ -19,7 +19,7 @@ func Find(override string) (string, error) {
 	if override != "" {
 		return override, nil
 	}
-	if p, err := exec.LookPath("scummvm"); err == nil {
+	if p := FindProgram("scummvm", "org.scummvm.ScummVM"); p != "" {
 		return p, nil
 	}
 	var guesses []string
@@ -39,6 +39,63 @@ func Find(override string) (string, error) {
 	return "", fmt.Errorf("scummvm not found: install it or set its path")
 }
 
+// FindProgram is the first of names installed here, or "": on PATH, as a Linux flatpak
+// (names that are flatpak ids), else an AppImage of one (see ProgramIs) in ~/Applications,
+// ~/AppImages, ~/.local/bin or ~/bin.
+func FindProgram(names ...string) string {
+	home, _ := os.UserHomeDir()
+	for _, n := range names {
+		if p, err := exec.LookPath(n); err == nil {
+			return p
+		}
+		for _, d := range []string{"/var/lib/flatpak/exports/bin", filepath.Join(home, ".local/share/flatpak/exports/bin")} {
+			if p := filepath.Join(d, n); isExec(p) {
+				return p
+			}
+		}
+	}
+	if runtime.GOOS != "linux" || home == "" {
+		return ""
+	}
+	for _, d := range []string{"Applications", "AppImages", ".local/bin", "bin"} {
+		es, _ := os.ReadDir(filepath.Join(home, d))
+		for _, n := range names {
+			for _, e := range es {
+				if p := filepath.Join(home, d, e.Name()); ProgramIs(p, n) && isExec(p) { // not yet runnable: pick it in settings
+					return p
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// ProgramIs reports whether the program at path is name: named so (name.exe on Windows), or an
+// AppImage named after it, as they are named program first: "Dolphin_Emu-2509-x86_64.AppImage"
+// is dolphin-emu.
+func ProgramIs(path, name string) bool {
+	base := filepath.Base(path)
+	if strings.TrimSuffix(base, ".exe") == name {
+		return true
+	}
+	return strings.EqualFold(filepath.Ext(base), ".appimage") && strings.HasPrefix(alnum(base), alnum(name))
+}
+
+// alnum is s lower-cased with only its letters and digits, so "dolphin-emu" matches "Dolphin_Emu".
+func alnum(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(s))
+}
+
+func isExec(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0
+}
+
 func firstExisting(paths []string) string {
 	for _, p := range paths {
 		if _, err := os.Stat(p); err == nil {
@@ -48,13 +105,12 @@ func firstExisting(paths []string) string {
 	return ""
 }
 
-// FindRetroArch returns the retroarch binary: override, then PATH and the usual install locations.
-// shortcut: Flatpak RetroArch has no plain binary, users set a wrapper script as the path.
+// FindRetroArch returns the retroarch binary: override, then FindProgram and the usual install locations.
 func FindRetroArch(override string) (string, error) {
 	if override != "" {
 		return override, nil
 	}
-	if p, err := exec.LookPath("retroarch"); err == nil {
+	if p := FindProgram("retroarch", "org.libretro.RetroArch"); p != "" {
 		return p, nil
 	}
 	if p := firstExisting([]string{"/Applications/RetroArch.app/Contents/MacOS/RetroArch", `C:\RetroArch-Win64\retroarch.exe`}); p != "" {
@@ -95,10 +151,8 @@ func FindDOSBox(override string) (string, error) {
 	if override != "" {
 		return override, nil
 	}
-	for _, n := range []string{"dosbox-staging", "dosbox-x", "dosbox"} {
-		if p, err := exec.LookPath(n); err == nil {
-			return p, nil
-		}
+	if p := FindProgram("dosbox-staging", "dosbox-x", "dosbox", "io.github.dosbox-staging", "com.dosbox_x.DOSBox-X"); p != "" {
+		return p, nil
 	}
 	if p := firstExisting([]string{"/Applications/DOSBox Staging.app/Contents/MacOS/dosbox", "/Applications/dosbox.app/Contents/MacOS/DOSBox"}); p != "" {
 		return p, nil

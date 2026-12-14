@@ -2,7 +2,6 @@ package ui
 
 import (
 	"cmp"
-	"fmt"
 	"image"
 	"math"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/lucasmb/pufflauncher/internal/library"
@@ -290,7 +290,7 @@ func (a *app) animate() {
 	if id != a.flipID { // a new box comes up front side first
 		a.flipID, a.flipOn, a.flipT, a.flipAt = id, false, 0, time.Now()
 	}
-	if id != "" && time.Since(a.flipAt) > 300*time.Millisecond { // settled on it: get its back and disc ready
+	if id != "" && time.Since(a.flipAt) > 150*time.Millisecond { // settled on it (held d-pad repeats are faster): get its art ready
 		a.loadExtras(a.gameAt(a.shown[a.sel]))
 	}
 	target := 0.0
@@ -437,7 +437,7 @@ func (a *app) drawBackground(dst *ebiten.Image) {
 	if !a.opened {
 		img = nil // the systems page has no game
 	} else if len(bg.GameArt) > 0 && len(a.shown) > 0 {
-		if b := a.artFor(a.gameAt(a.shown[a.sel])); b.extrasDone {
+		if b := a.artFor(a.gameAt(a.shown[a.sel])); b.extrasDone || b.bg != nil { // sent ahead of the rest
 			img = b.bg
 		}
 	}
@@ -519,14 +519,123 @@ func drawFit(dst, img *ebiten.Image, fit string, alpha float32) {
 	dst.DrawImage(img, op)
 }
 
-// drawChrome draws the search bar, the selected-game caption and the status line.
+// drawHeader draws the library's top line at y: on the right the sort (a click turns it
+// round), count (if not "") and a round search button; on the left the search field while
+// searching (or always, see Config.SearchBar), else the system's name. With a top pane only
+// the field and the right side show, over the games' top edge. Sets searchRect and sortRect.
+func (a *app) drawHeader(dst *ebiten.Image, y float64, topPane bool, count string, countCol theme.Color) {
+	th := a.th
+	pad, h, in := a.px(th.Pad), a.px(th.FontSize*1.6), a.px(12)
+	cx0, cx1 := a.content()
+	mid := func(f *text.GoTextFace) float64 { _, lh := measure("Ag", f); return y + (h-lh)/2 } // text centred in the line
+	// the search button
+	bx := cx1 - pad - h
+	a.searchRect = [4]float64{bx, y, h, h}
+	open := a.searchOpen()
+	if open {
+		fillRound(dst, bx, y, h, h, h/2, th.Accent)
+		magnifier(dst, bx+h/2, y+h/2, h*0.22, a.px(2), th.Panel)
+	} else {
+		fillRound(dst, bx, y, h, h, h/2, th.Panel)
+		strokeRound(dst, bx, y, h, h, h/2, a.px(1), dim(th.Accent, 0x80))
+		magnifier(dst, bx+h/2, y+h/2, h*0.22, a.px(2), th.Text)
+	}
+	// the sort and count pill
+	label := tr(sortShort[a.sort])
+	lw, _ := measure(label, a.small)
+	aw := h * 0.32 // the arrow
+	cwid, _ := measure(count, a.countFace)
+	w := in + aw + a.px(6) + lw + in
+	if count != "" {
+		w += cwid + in
+	}
+	px := bx - a.px(8) - w
+	a.sortRect = [4]float64{px, y, w, h}
+	fillRound(dst, px, y, w, h, h/2, th.Panel)
+	sortArrow(dst, px+in+aw/2, y+h/2, aw, sortUp(a.sort, a.cfg != nil && a.cfg.SortReverse), th.Accent)
+	a.drawText(dst, label, a.small, px+in+aw+a.px(6), mid(a.small), th.Text)
+	if count != "" {
+		x := px + in + aw + a.px(6) + lw + in
+		vector.FillRect(dst, float32(x-in/2), float32(y+h*0.25), float32(a.px(1)), float32(h*0.5), dim(th.Dim, 0x80), false)
+		a.drawText(dst, count, a.countFace, x, mid(a.countFace), countCol)
+	}
+	// the search field, or the system's name
+	x0, x1 := cx0+pad, px-a.px(8)
+	x1 = max(x1, x0+h+in) // big text in a narrow window: squeezed, never turned inside out
+	where := strings.TrimSuffix(a.sysInfo(a.system).Label+" › "+a.group, " › ")
+	switch {
+	case open:
+		fillRound(dst, x0, y, x1-x0, h, h/2, th.Panel)
+		strokeRound(dst, x0, y, x1-x0, h, h/2, a.px(1.5), dim(th.Accent, 0xc0))
+		magnifier(dst, x0+h/2, y+h/2, h*0.2, a.px(1.6), th.Dim)
+		q, col := a.query, th.Text
+		if q == "" {
+			q, col = trf("Search %s…", where), th.Dim
+		}
+		tx := x0 + h
+		a.drawText(dst.SubImage(rect(tx, y, x1-in, y+h)).(*ebiten.Image), q, a.font, tx, mid(a.font), col)
+		if qw, _ := measure(a.query, a.font); (time.Now().UnixMilli()/500)%2 == 0 && tx+qw < x1-in { // the caret, blinking
+			vector.FillRect(dst, float32(tx+qw), float32(y+h*0.22), float32(a.px(1.5)), float32(h*0.56), th.Accent, false)
+		}
+	case !topPane:
+		tw, _ := measure(where, a.font)
+		tw = min(tw, x1-x0-2*in)
+		fillRound(dst, x0, y, tw+2*in, h, h/2, th.Panel)
+		a.drawText(dst.SubImage(rect(x0+in, y, x0+in+tw, y+h)).(*ebiten.Image), where, a.font, x0+in, mid(a.font), th.Text)
+	}
+}
+
+// sortShort names each sort in the header, next to its arrow.
+var sortShort = map[string]string{"": n("Name"), "year": n("Year"), "rating": n("Rating"), "genre": n("Genre"), "recent": n("Played")}
+
+// searchOpen reports whether the search field shows: kept up in settings, opened, or holding a search.
+func (a *app) searchOpen() bool {
+	return a.searching || a.query != "" || a.cfg != nil && a.cfg.SearchBar
+}
+
+// openSearch shows the search field (on a host without a keyboard, its own text box), or
+// closes an empty one. Caller holds a.mu.
+func (a *app) openSearch() {
+	switch {
+	case TextInput != nil:
+		a.search()
+	case a.searching && a.query == "":
+		a.searching = false
+	default:
+		a.searching = true
+	}
+}
+
+// magnifier draws a search icon: a ring of radius r centred at (x, y) with its handle, lines w wide.
+func magnifier(dst *ebiten.Image, x, y, r, w float64, c theme.Color) {
+	ox, oy := x-r*0.25, y-r*0.25
+	vector.StrokeCircle(dst, float32(ox), float32(oy), float32(r), float32(w), c, true)
+	d := r * math.Sqrt2 / 2
+	vector.StrokeLine(dst, float32(ox+d), float32(oy+d), float32(ox+d+r*0.75), float32(oy+d+r*0.75), float32(w*1.2), c, true)
+}
+
+// sortArrow draws a triangle s wide centred at (x, y), pointing up (values going up) or down.
+func sortArrow(dst *ebiten.Image, x, y, s float64, up bool, c theme.Color) {
+	t := s * 0.45 // half its height
+	if !up {
+		t = -t
+	}
+	var p vector.Path
+	p.MoveTo(float32(x), float32(y-t))
+	p.LineTo(float32(x+s/2), float32(y+t))
+	p.LineTo(float32(x-s/2), float32(y+t))
+	p.Close()
+	vector.FillPath(dst, &p, nil, pathOpts(c))
+}
+
+// drawChrome draws the header (see drawHeader), the selected-game caption and the status line.
 func (a *app) drawChrome(dst *ebiten.Image) {
 	th := a.th
 	pad := a.px(th.Pad)
 	cx0, cx1 := a.content() // a full-height pane takes the window's side: the bars stay beside it
-	barY, bar := pad, true
-	if y, ok := a.paneBelow(); ok { // a top pane: the bar shows only while typing, over the games' top edge
-		barY, bar = y+pad/2, a.query != ""
+	barY, topPane := pad, false
+	if y, ok := a.paneBelow(); ok { // a top pane: the header sits over the games' top edge
+		barY, topPane = y+pad/2, true
 	}
 	count := strings.NewReplacer("{shown}", strconv.Itoa(a.shownGames()), "{total}", strconv.Itoa(a.libTotal())).Replace(th.Count.Format)
 	cw, ch := measure(count, a.countFace)
@@ -534,26 +643,10 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 	if where == "caption" && (!a.shelf() || th.CaptionAs == "none") {
 		where = "search" // grid has no caption
 	}
-	if bar {
-		vector.FillRect(dst, float32(cx0+pad), float32(barY), float32(cx1-cx0-2*pad), float32(a.px(th.FontSize*1.6)), th.Panel, false)
-		q, col := a.query, th.Text
-		qx, qx1 := cx0+pad+a.px(10), cx1-pad-a.px(10) // the text keeps clear of the count
-		if where == "search" {
-			qx1 -= cw + a.px(16)
-		}
-		if q == "" {
-			q, col = strings.TrimSuffix(a.sysInfo(a.system).Label+" › "+a.group, " › ")+" · sorted by "+sortNames[a.sort]+" · type to search…", th.Dim
-			if l := wrap(q, a.font, qx1-qx, 1); len(l) > 0 {
-				q = l[0]
-			}
-		} else if (time.Now().UnixMilli()/500)%2 == 0 {
-			q += "|"
-		}
-		a.drawText(dst.SubImage(rect(qx, barY, qx1, barY+a.px(th.FontSize*1.6))).(*ebiten.Image), q, a.font, qx, barY+a.px(th.FontSize*0.3), col)
-		if where == "search" {
-			a.drawText(dst, count, a.countFace, cx1-pad-a.px(10)-cw, barY+(a.px(th.FontSize*1.6)-ch)/2, countCol)
-		}
+	if where != "search" {
+		count = ""
 	}
+	a.drawHeader(dst, barY, topPane, count, countCol)
 
 	if a.shelf() && !a.detail && len(a.shown) > 0 && th.CaptionAs != "none" {
 		g := a.gameAt(a.shown[a.sel])
@@ -586,14 +679,14 @@ func (a *app) drawChrome(dst *ebiten.Image) {
 		}
 	}
 
-	tips := []tip{{hint("ok"), "double-click", "play"}, {moves(), "wheel", "move"}, {hint("back"), "", "clear search / back"}}
+	tips := []tip{{hint("ok"), tr("double-click"), tr("play")}, {moves(), tr("wheel"), tr("move")}, {hint("back"), "", tr("clear search / back")}}
 	if th.Box.Flip {
-		tips = append(tips, tip{hint("flip"), "middle-click", "flip box"})
+		tips = append(tips, tip{hint("flip"), tr("middle-click"), tr("flip box")})
 	}
-	st := a.statusLine(helpLine(append(tips, tip{hint("info"), "click info", "full info"}, tip{hint("prevsys", "nextsys"), "", "system"},
-		tip{hint("sort"), "", "sort"}, tip{hint("favorite"), "", "favorite"}, tip{hint("menu"), "right-click", "settings"},
-		tip{hint("manual"), "", "manual"}, tip{hint("video"), "", "video"}, tip{hint("pause"), "", "pause preview"},
-		tip{hint("rescan"), "", "rescan folders"}, tip{hint("fullscreen"), "", "fullscreen"})...))
+	st := a.statusLine(helpLine(append(tips, tip{hint("info"), tr("click info"), tr("full info")}, tip{hint("prevsys", "nextsys"), "", tr("system")},
+		tip{hint("sort"), "", tr("sort")}, tip{hint("favorite"), "", tr("favorite")}, tip{hint("menu"), tr("right-click"), tr("settings")},
+		tip{hint("manual"), "", tr("manual")}, tip{hint("video"), "", tr("video")}, tip{hint("pause"), "", tr("pause preview")},
+		tip{hint("rescan"), "", tr("rescan folders")}, tip{hint("fullscreen"), "", tr("fullscreen")})...))
 	stY, stW := float64(a.h)-a.px(th.SmallSize*1.7), cx1-cx0-2*pad-a.barWidth()
 	if a.overArt() {
 		top := stY - a.px(th.SmallSize*0.3)
@@ -694,7 +787,7 @@ func (a *app) drawList(dst *ebiten.Image) {
 		}
 		label := sourceLabel(g)
 		if isFolder(g) {
-			label = fmt.Sprintf("%d games", a.folderCount(g.Group))
+			label = trf("%d games", a.folderCount(g.Group))
 		}
 		lw, lh := measure(label, a.small)
 		a.drawText(clip, label, a.small, x+w-a.px(12)-lw, y+(h-lh)/2, th.Dim)

@@ -31,15 +31,15 @@ type galItem struct{ kind, label, path string }
 func (a *app) mediaItems(g library.Game) []galItem {
 	var out []galItem
 	if v := a.infoFor(g).video; v != "" {
-		out = append(out, galItem{"video", "Video", v})
+		out = append(out, galItem{"video", n("Video"), v})
 	}
 	dirs := a.artDirs()
 	cover, spine := art.Find(g, dirs)
 	if cover != "" {
-		out = append(out, galItem{"cover", "Cover", cover})
+		out = append(out, galItem{"cover", n("Cover"), cover})
 	}
 	if spine != "" {
-		out = append(out, galItem{"spine", "Spine", spine})
+		out = append(out, galItem{"spine", n("Spine"), spine})
 	}
 	for _, e := range scrape.Extras {
 		for _, d := range dirs {
@@ -60,7 +60,7 @@ func (a *app) openGallery() {
 	g := a.gameAt(a.shown[a.sel])
 	items := a.mediaItems(g)
 	if len(items) == 0 {
-		a.status = "No downloaded media for " + g.Name + " — download it in settings (" + hint("menu") + ")"
+		a.status = trf("No downloaded media for %s — download it in settings (%s)", g.Name, hint("menu"))
 		return
 	}
 	a.gal = &gallery{id: g.ID, items: items}
@@ -90,7 +90,7 @@ func (a *app) showGal(i int) {
 		if a.gal == gl && gl.i == want && img != nil {
 			gl.pending = img
 		} else if err != nil && a.gal == gl {
-			a.status = "Could not read " + it.path + ": " + err.Error()
+			a.status = trf("Could not read %s: %s", it.path, err)
 		}
 	}()
 }
@@ -155,17 +155,17 @@ func (a *app) drawGallery(dst *ebiten.Image) {
 		w, h := float64(b.Dx())*k, float64(b.Dy())*k
 		drawFace(dst, img, (float64(a.w)-w)/2, pad+(float64(a.h)-2*pad-foot-h)/2, w, h, 1)
 	} else {
-		msg := "Loading…"
+		msg := tr("Loading…")
 		if gl.items[gl.i].kind == "video" && !haveFFmpeg() {
-			msg = "No ffmpeg to play the video here"
+			msg = tr("No ffmpeg to play the video here")
 			if h := hint("video"); h != "" {
-				msg += ": " + h + " opens it"
+				msg = trf("No ffmpeg to play the video here: %s opens it", h)
 			}
 		}
 		tw, _ := measure(msg, a.small)
 		a.drawText(dst, msg, a.small, (float64(a.w)-tw)/2, float64(a.h)/2, th.Dim)
 	}
-	label := fmt.Sprintf("‹  %s  ·  %d / %d  ›", gl.items[gl.i].label, gl.i+1, len(gl.items))
+	label := fmt.Sprintf("‹  %s  ·  %d / %d  ›", tr(gl.items[gl.i].label), gl.i+1, len(gl.items))
 	tw, _ := measure(label, a.font)
 	a.drawText(dst, label, a.font, (float64(a.w)-tw)/2, float64(a.h)-foot, white)
 }

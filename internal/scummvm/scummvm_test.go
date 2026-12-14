@@ -1,7 +1,10 @@
 package scummvm
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -48,5 +51,24 @@ func TestParseTitles(t *testing.T) {
 	m := parseTitles([]byte("Game ID                        Full Title\n------ ------\nsword2:sword2                  Broken Sword II: The Smoking Mirror\n"))
 	if len(m) != 2 || m["sword2:sword2"] != "Broken Sword II: The Smoking Mirror" || m["sword2"] != m["sword2:sword2"] {
 		t.Fatalf("%v", m)
+	}
+}
+
+func TestFindProgramAppImage(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("AppImages are Linux only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "")
+	os.MkdirAll(filepath.Join(home, "Applications"), 0o755)
+	img := filepath.Join(home, "Applications", "Dolphin_Emu-2509-x86_64.AppImage")
+	os.WriteFile(img, nil, 0o755)
+	if got := FindProgram("nothing", "dolphin-emu"); got != img {
+		t.Fatalf("got %q", got)
+	}
+	os.WriteFile(filepath.Join(home, "Applications", "RetroArch-x86_64.AppImage"), nil, 0o644) // not runnable yet
+	if got := FindProgram("retroarch", "ares"); got != "" {
+		t.Fatalf("matched %q", got)
 	}
 }

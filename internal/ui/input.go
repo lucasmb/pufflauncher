@@ -54,26 +54,26 @@ type (
 
 // actions are the rebindable actions with their default controls, in settings order.
 var actions = []action{
-	{"up", "Move up", keys{ebiten.KeyArrowUp}, pads{ebiten.StandardGamepadButtonLeftTop}},
-	{"down", "Move down", keys{ebiten.KeyArrowDown}, pads{ebiten.StandardGamepadButtonLeftBottom}},
-	{"left", "Move left", keys{ebiten.KeyArrowLeft}, pads{ebiten.StandardGamepadButtonLeftLeft}},
-	{"right", "Move right", keys{ebiten.KeyArrowRight}, pads{ebiten.StandardGamepadButtonLeftRight}},
-	{"ok", "Play / open", keys{ebiten.KeyEnter, ebiten.KeyNumpadEnter}, pads{ebiten.StandardGamepadButtonRightBottom}},
-	{"back", "Back", keys{ebiten.KeyEscape}, pads{ebiten.StandardGamepadButtonRightRight}},
-	{"menu", "Settings", keys{ebiten.KeyTab}, pads{ebiten.StandardGamepadButtonCenterRight}},
-	{"info", "Full info (item view)", keys{ebiten.KeyF1}, pads{ebiten.StandardGamepadButtonFrontBottomRight}},
-	{"manual", "Open manual", keys{ebiten.KeyF2}, pads{ebiten.StandardGamepadButtonRightTop}},
-	{"video", "Open video", keys{ebiten.KeyF3}, pads{ebiten.StandardGamepadButtonCenterLeft}},
-	{"media", "Browse media", keys{ebiten.KeyInsert}, pads{ebiten.StandardGamepadButtonRightStick}},
-	{"pause", "Pause video preview", keys{ebiten.KeyF8}, pads{ebiten.StandardGamepadButtonLeftStick}},
-	{"flip", "Flip box", keys{ebiten.KeyF4}, pads{ebiten.StandardGamepadButtonRightLeft}},
-	{"rescan", "Rescan folders", keys{ebiten.KeyF5}, nil},
-	{"sort", "Change sort", keys{ebiten.KeyF6}, pads{ebiten.StandardGamepadButtonFrontTopLeft}},
-	{"favorite", "Favorite", keys{ebiten.KeyF7}, pads{ebiten.StandardGamepadButtonFrontTopRight}},
-	{"rate", "Rate (your stars)", keys{ebiten.KeyF9}, nil},
-	{"prevsys", "Previous system", keys{ebiten.KeyF10}, nil},
-	{"nextsys", "Next system", keys{ebiten.KeyF12}, pads{ebiten.StandardGamepadButtonFrontBottomLeft}},
-	{"fullscreen", "Fullscreen", keys{ebiten.KeyF11}, nil},
+	{"up", n("Move up"), keys{ebiten.KeyArrowUp}, pads{ebiten.StandardGamepadButtonLeftTop}},
+	{"down", n("Move down"), keys{ebiten.KeyArrowDown}, pads{ebiten.StandardGamepadButtonLeftBottom}},
+	{"left", n("Move left"), keys{ebiten.KeyArrowLeft}, pads{ebiten.StandardGamepadButtonLeftLeft}},
+	{"right", n("Move right"), keys{ebiten.KeyArrowRight}, pads{ebiten.StandardGamepadButtonLeftRight}},
+	{"ok", n("Play / open"), keys{ebiten.KeyEnter, ebiten.KeyNumpadEnter}, pads{ebiten.StandardGamepadButtonRightBottom}},
+	{"back", n("Back"), keys{ebiten.KeyEscape}, pads{ebiten.StandardGamepadButtonRightRight}},
+	{"menu", n("Settings"), keys{ebiten.KeyTab}, pads{ebiten.StandardGamepadButtonCenterRight}},
+	{"info", n("Full info (item view)"), keys{ebiten.KeyF1}, pads{ebiten.StandardGamepadButtonFrontBottomRight}},
+	{"manual", n("Open manual"), keys{ebiten.KeyF2}, pads{ebiten.StandardGamepadButtonRightTop}},
+	{"video", n("Open video"), keys{ebiten.KeyF3}, pads{ebiten.StandardGamepadButtonCenterLeft}},
+	{"media", n("Browse media"), keys{ebiten.KeyInsert}, pads{ebiten.StandardGamepadButtonRightStick}},
+	{"pause", n("Pause video preview"), keys{ebiten.KeyF8}, pads{ebiten.StandardGamepadButtonLeftStick}},
+	{"flip", n("Flip box"), keys{ebiten.KeyF4}, pads{ebiten.StandardGamepadButtonRightLeft}},
+	{"rescan", n("Rescan folders"), keys{ebiten.KeyF5}, nil},
+	{"sort", n("Change sort"), keys{ebiten.KeyF6}, pads{ebiten.StandardGamepadButtonFrontTopLeft}},
+	{"favorite", n("Favorite"), keys{ebiten.KeyF7}, pads{ebiten.StandardGamepadButtonFrontTopRight}},
+	{"rate", n("Rate (your stars)"), keys{ebiten.KeyF9}, nil},
+	{"prevsys", n("Previous system"), keys{ebiten.KeyF10}, nil},
+	{"nextsys", n("Next system"), keys{ebiten.KeyF12}, pads{ebiten.StandardGamepadButtonFrontBottomLeft}},
+	{"fullscreen", n("Fullscreen"), keys{ebiten.KeyF11}, nil},
 }
 
 // binds are the controls in use: actions with [controls] from config.toml over them.
@@ -173,7 +173,7 @@ func legend(s string) string {
 	del, lr, ud := string(keyIcons[ebiten.KeyDelete]), "⏴⏵", "⏶⏷"
 	if onPad {
 		del, lr, ud = string(padIcons[ebiten.StandardGamepadButtonRightLeft]), padLR, padUD // Delete's is fixed, see readNav
-		s = strings.NewReplacer("/right-click", "", " or click the bar", "", "E: type the path   ", "").Replace(s)
+		s = strings.NewReplacer("/"+tr("right-click"), "", " "+tr("or click the bar"), "", tr("E: type the path")+"   ", "").Replace(s)
 	}
 	icons := map[string]string{"Enter": hint("ok"), "Esc": hint("back"), "Tab": hint("menu"), "Delete": del, "Del": del, "←→": lr, "↑↓": ud}
 	return hintKeys.ReplaceAllStringFunc(s, func(k string) string { return icons[k] })
@@ -232,11 +232,11 @@ func typing(k ebiten.Key) bool {
 func rebind(name string, k ebiten.Key, b ebiten.StandardGamepadButton, isPad bool) ([]string, error) {
 	next := maps.Clone(binds)
 	a := next[name]
-	ctl, kind := k.String(), "key"
+	ctl, kind := k.String(), tr("key")
 	if isPad {
-		ctl, kind = "Pad "+padNames[b], "button"
+		ctl, kind = "Pad "+padNames[b], tr("button")
 	} else if typing(k) || ctl == "" {
-		return nil, fmt.Errorf("%q types into the search: pick another key", ctl)
+		return nil, errors.New(trf("%q types into the search: pick another key", ctl))
 	}
 	if isPad {
 		a.pad = pads{b}
@@ -256,7 +256,7 @@ func rebind(name string, k ebiten.Key, b ebiten.StandardGamepadButton, isPad boo
 			continue
 		}
 		if len(o.keys)+len(o.pad) == 0 || slices.Contains(essential, n) && (len(o.keys) == 0 || len(o.pad) == 0) {
-			return nil, fmt.Errorf("%s is the only %s for %s: give it another first", ctl, kind, o.label)
+			return nil, errors.New(trf("%s is the only %s for %s: give it another first", ctl, kind, tr(o.label)))
 		}
 		next[n] = o
 		changed = append(changed, n)
@@ -357,8 +357,8 @@ func (a *app) watchPads() {
 			continue
 		}
 		padWarned[id] = true
-		a.status = "Controller " + ebiten.GamepadName(id) + " has no button mapping: add its line from SDL_GameControllerDB to " +
-			filepath.Join(filepath.Dir(a.cfg.Path()), "gamecontrollerdb.txt") + " (its id is in the log)"
+		a.status = trf("Controller %s has no button mapping: add its line from SDL_GameControllerDB to %s (its id is in the log)",
+			ebiten.GamepadName(id), filepath.Join(filepath.Dir(a.cfg.Path()), "gamecontrollerdb.txt"))
 	}
 }
 

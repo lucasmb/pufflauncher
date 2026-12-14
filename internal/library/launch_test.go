@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/lucasmb/pufflauncher/internal/config"
@@ -302,5 +303,29 @@ func TestOptsApps(t *testing.T) {
 	cmd, _, err = l.Command("", &Game{System: "psvita", Source: FromROM, Path: vita}, LaunchOpts{Program: "vita3k", Args: []string{"-r"}})
 	if want := []string{"vita3k", "-r", "PCSE00000"}; err != nil || !reflect.DeepEqual(cmd.Args, want) {
 		t.Fatalf("vita: %v %v", cmd.Args, err)
+	}
+}
+
+func TestCustomCommand(t *testing.T) {
+	l := &Library{}
+	g := &Game{Name: "Hades", Source: FromCustom, Command: "steam steam://rungameid/1145360", Dir: "/games"}
+	cmd, _, err := l.Command("", g, LaunchOpts{})
+	if err != nil || cmd.Args[len(cmd.Args)-1] != g.Command || cmd.Dir != "/games" {
+		t.Fatalf("%v %q %q", err, cmd.Args, cmd.Dir)
+	}
+	if _, _, err := l.Command("", &Game{Name: "x", Source: FromCustom}, LaunchOpts{}); err == nil {
+		t.Fatal("no command: no error")
+	}
+}
+
+func TestAppArgsAppImage(t *testing.T) {
+	if got := appArgs("psvita", "/x/Vita3K-x86_64.AppImage"); !slices.Equal(got, []string{"-r"}) {
+		t.Fatalf("vita3k: %q", got)
+	}
+	if got := appArgs("n64", "/x/Squares-x86_64.AppImage"); got != nil {
+		t.Fatalf("matched inside a name: %q", got)
+	}
+	if got := appArgs("gc", "/usr/bin/dolphin-emu"); !slices.Equal(got, []string{"-b", "-e"}) {
+		t.Fatalf("dolphin: %q", got)
 	}
 }

@@ -3,7 +3,6 @@ package ui
 import (
 	"cmp"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"image"
 	"io/fs"
@@ -11,6 +10,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -49,7 +49,8 @@ type artResult struct {
 	id           string
 	b            *boxArt
 	stale        bool // scrolled out of view before its turn: nothing was loaded
-	extras       bool // a loadExtras result: cover, spine and ring are not set
+	extras       bool // a loadExtras result, one of its parts: cover, spine and ring are not set
+	done         bool // the loadExtras part the pane waits for (see boxArt.extrasDone)
 	neo          bool
 	cover, spine image.Image
 	ring, bg     image.Image
@@ -83,29 +84,40 @@ func (a *app) loadExtras(g library.Game) {
 		return
 	}
 	b.extrasAsked = true
-	dirs, gen, maxH, thumbs := a.artDirs(), a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK), a.thumbDir()
+	dirs, gen, maxH, thumbs := a.artDirs(), a.artGen, a.artH(), a.thumbDir()
 	bgKinds, bgH, list := a.th.Back.GameArt, a.h, a.list()
+	a.extrasWant.Store(&g.ID)
 	go func() {
 		extrasSem <- struct{}{}
 		defer func() { <-extrasSem }()
-		r := artResult{gen: gen, id: g.ID, b: b, extras: true, neo: g.Sys() == "fbneo" && library.NeoGeo(g.Path)}
-		for _, k := range []struct {
+		// moved on to another game while this one waited: skip it, it reloads if selected again
+		moved := func() bool { return *a.extrasWant.Load() != g.ID }
+		send := func(r artResult) { r.gen, r.id, r.b, r.extras = gen, g.ID, b, true; a.artCh <- r }
+		if moved() {
+			send(artResult{stale: true})
+			return
+		}
+		kinds := func(r *artResult, ks []struct {
 			kind string
 			img  *image.Image
-		}{{"back", &r.back}, {"disc", &r.disc}, {"texture", &r.tex}, {"mix", &r.mix}, {"screenshot", &r.shot}, {"logo", &r.logo}, {"marquee", &r.logo}} {
-			for _, d := range dirs {
-				if *k.img != nil { // the logo was found: no marquee
-					break
-				}
-				if p := scrape.Media(d, g, k.kind); p != "" {
-					*k.img, _ = art.Thumb(p, maxH, thumbs) // unreadable art falls back to generated
-					break
+		}) {
+			for _, k := range ks {
+				for _, d := range dirs {
+					if *k.img != nil { // the logo was found: no marquee
+						break
+					}
+					if p := scrape.Media(d, g, k.kind); p != "" {
+						*k.img, _ = art.Thumb(p, maxH, thumbs) // unreadable art falls back to generated
+						break
+					}
 				}
 			}
 		}
+		// what is on screen as soon as the game is selected comes first, each part sent when ready
+		var first artResult
 		if list {
 			if c, _ := art.Find(g, dirs); c != "" {
-				r.big, _ = art.Thumb(c, maxH, thumbs)
+				first.big, _ = art.Thumb(c, maxH, thumbs)
 			}
 		}
 		for _, k := range bgKinds { // the first kind of art this game has
@@ -120,19 +132,91 @@ func (a *app) loadExtras(g library.Game) {
 				p = scrape.Media(d, g, k)
 			}
 			if p != "" {
-				r.bg, _ = art.Thumb(p, bgH, thumbs)
+				first.bg, _ = art.Thumb(p, bgH, thumbs)
 			}
-			if r.bg != nil { // unreadable art: try the next kind
+			if first.bg != nil { // unreadable art: try the next kind
 				break
 			}
 		}
-		a.artCh <- r // even with nothing found: the pane waits for it before showing the cover
+		if first.big != nil || first.bg != nil {
+			send(first)
+		}
+		pane := artResult{done: true, neo: g.Sys() == "fbneo" && library.NeoGeo(g.Path)}
+		kinds(&pane, []struct {
+			kind string
+			img  *image.Image
+		}{{"mix", &pane.mix}, {"screenshot", &pane.shot}, {"logo", &pane.logo}, {"marquee", &pane.logo}})
+		send(pane) // even with nothing found: the pane waits for it before showing the cover
+		if moved() {
+			send(artResult{stale: true})
+			return
+		}
+		var rest artResult // shown only once the box turns round or the game starts
+		kinds(&rest, []struct {
+			kind string
+			img  *image.Image
+		}{{"back", &rest.back}, {"disc", &rest.disc}, {"texture", &rest.tex}})
+		send(rest)
 	}()
 }
 
-var artSem = make(chan struct{}, 4) // limit concurrent decodes
+// artLoads runs the covers' loads on 4 workers (a limit on concurrent decodes). Games on
+// screen go before the ones preloaded a screen ahead, and the newest first in each: on
+// opening a big system, or after a fast scroll, what is shown now isn't left waiting behind
+// dozens of loads for games further along.
+var artLoads = &loadQueue{workers: 4}
 
-// extrasSem limits the selected game's extras apart from artSem, so they don't queue behind
+type loadQueue struct {
+	mu         sync.Mutex
+	cond       *sync.Cond
+	now, ahead []func()
+	workers    int
+	started    bool
+}
+
+func (q *loadQueue) push(now bool, job func()) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.started {
+		q.started, q.cond = true, sync.NewCond(&q.mu)
+		for range q.workers {
+			go q.work()
+		}
+	}
+	if now {
+		q.now = append(q.now, job)
+	} else {
+		q.ahead = append(q.ahead, job)
+	}
+	q.cond.Signal()
+}
+
+// pop is the next job: the newest on-screen one, else the newest preload. Caller holds q.mu.
+func (q *loadQueue) pop() func() {
+	for _, l := range []*[]func(){&q.now, &q.ahead} {
+		if n := len(*l); n > 0 {
+			job := (*l)[n-1]
+			*l = (*l)[:n-1]
+			return job
+		}
+	}
+	return nil
+}
+
+func (q *loadQueue) work() {
+	for {
+		q.mu.Lock()
+		job := q.pop()
+		for job == nil {
+			q.cond.Wait()
+			job = q.pop()
+		}
+		q.mu.Unlock()
+		job()
+	}
+}
+
+// extrasSem limits the selected game's extras apart from artLoads, so they don't queue behind
 // the preloads of games further along.
 var extrasSem = make(chan struct{}, 2)
 
@@ -150,7 +234,7 @@ func (a *app) artFor(g library.Game) *boxArt {
 	b.used.Store(a.now.Load())
 	a.arts[g.ID] = b
 	dirs := a.artDirs()
-	gen, maxH, list := a.artGen, int(a.px(a.th.Shelf.BoxH)*1.5*a.boxK), a.list()
+	gen, maxH, list := a.artGen, a.artH(), a.list()
 	if list { // the list draws a small square per row: decoding box-sized art made scrolling slow on phones
 		maxH = int(a.px(a.thBase.FontSize * 3 * 2.6)) // rowH at full zoom (boxK 3): zooming doesn't reload art
 	}
@@ -159,11 +243,9 @@ func (a *app) artFor(g library.Game) *boxArt {
 		ringKind = a.th.Ring.Art
 	}
 	thumbs := a.thumbDir()
-	go func() {
-		artSem <- struct{}{}
-		defer func() { <-artSem }()
+	artLoads.push(!a.ahead, func() {
 		r := artResult{gen: gen, id: g.ID, b: b}
-		if a.now.Load()-b.used.Load() > 30 { // spun past while waiting: don't decode, reload if it comes back
+		if a.now.Load()-b.used.Load() > 10 { // spun past while waiting (on screen or a screen ahead is re-marked every frame): don't decode, reload if it comes back
 			r.stale = true
 			a.artCh <- r
 			return
@@ -188,14 +270,27 @@ func (a *app) artFor(g library.Game) *boxArt {
 		if r.cover != nil || r.spine != nil || r.ring != nil {
 			a.artCh <- r
 		}
-	}()
+	})
 	return b
+}
+
+// artH is how tall game pictures are decoded: a box's height with room for zoom, or on a
+// flat row (Puff Row), which sizes its games to the view, the view's height, so the zoomed
+// front one is never stretched.
+func (a *app) artH() int {
+	h := a.px(a.th.Shelf.BoxH) * 1.5 * a.boxK
+	if r := a.th.Ring; a.carousel() && r.Boxes == "flat" && r.Orientation == "horizontal" {
+		h = max(h, a.gridBottom()-a.gridTop())
+	}
+	return int(h)
 }
 
 // preload starts loading g's art before it is drawn, so it is in when g scrolls into view. Caller holds a.mu.
 func (a *app) preload(g library.Game) {
 	if !isFolder(g) {
+		a.ahead = true // its load waits for the games on screen
 		a.artFor(g)
+		a.ahead = false
 	}
 }
 
@@ -221,9 +316,22 @@ func (a *app) drainArt() {
 				continue // theme or art folders changed, or the entry was evicted, since the load started
 			}
 			if r.extras {
-				b.back, b.disc = a.upload(b, r.back), a.upload(b, r.disc)
-				b.tex, b.mix, b.shot, b.logo = a.upload(b, r.tex), a.upload(b, r.mix), a.upload(b, r.shot), a.upload(b, r.logo)
-				b.bg = a.upload(b, r.bg)
+				if r.stale { // skipped for a newer selection: load again when selected again
+					b.extrasAsked = false
+					continue
+				}
+				set := func(dst **ebiten.Image, img image.Image) { // a reload after a skip keeps what came in
+					if img != nil && *dst == nil {
+						*dst = a.upload(b, img)
+					}
+				}
+				set(&b.back, r.back)
+				set(&b.disc, r.disc)
+				set(&b.tex, r.tex)
+				set(&b.mix, r.mix)
+				set(&b.shot, r.shot)
+				set(&b.logo, r.logo)
+				set(&b.bg, r.bg)
 				if r.big != nil {
 					if b.cover != nil {
 						sz := b.cover.Bounds().Size()
@@ -232,6 +340,9 @@ func (a *app) drainArt() {
 						b.cover.Deallocate()
 					}
 					b.cover = a.upload(b, r.big)
+				}
+				if !r.done {
+					continue
 				}
 				if b.neo = r.neo; r.neo && b.genDisc != nil { // drawn as something else before this was known
 					sz := b.genDisc.Bounds().Size()
@@ -328,7 +439,7 @@ func (a *app) migrateMedia() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.resetArt()
-		a.status = fmt.Sprintf("Moved %d media files into the <system>/<kind>/ folders of %s", r.Moved, dir)
+		a.status = trf("Moved %d media files into the <system>/<kind>/ folders of %s", r.Moved, dir)
 	}()
 }
 

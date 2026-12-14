@@ -30,28 +30,35 @@ type Config struct {
 	RetroArchCore string `toml:"retroarch_core,omitempty"`
 	SNESCore      string `toml:"snes_core,omitempty"`
 	DOSBox        string `toml:"dosbox,omitempty"`
-	Theme         string `toml:"theme"` // theme folder name; "default" is built in
+	Theme         string `toml:"theme"`    // theme folder name; "default" is built in
+	Language      string `toml:"language"` // UI language code ("es"), from the built-in or <config>/lang files; "" = the system's
 	// SystemThemes picks another theme for a system (by folder name: "psx"); the rest use Theme.
 	SystemThemes map[string]string `toml:"system_themes"`
 	Zoom         float64           `toml:"zoom"`          // 0..1 size of the games in a library (1 = three to a row, two where the theme fits fewer); below 0 = the theme's
 	TextSize     float64           `toml:"text_size"`     // text size against the theme's, 0.8..2; 0 = the theme's (1)
 	Sort         string            `toml:"sort"`          // library order: "" (name), year, rating, genre or recent
+	SortReverse  bool              `toml:"sort_reverse"`  // the sort's other way round: Z–A, newest first, lowest rated first…
 	HideSortKey  bool              `toml:"hide_sort_key"` // don't mark where each sort group starts
+	SearchBar    bool              `toml:"search_bar"`    // keep the search bar up; else it shows once a key is typed or Search is clicked
 	// GameArt picks, per theme name, the picture a carousel theme shows for each game (theme.RingArts).
 	GameArt        map[string]string `toml:"game_art"`
-	Fullscreen     bool              `toml:"fullscreen"`      // start the app fullscreen
-	PlayFullscreen bool              `toml:"play_fullscreen"` // run ScummVM fullscreen and keep the app fullscreen around it
-	Mute           bool              `toml:"mute"`            // no UI sounds or video sound; also keeps the audio device closed
+	Fullscreen     bool              `toml:"fullscreen"`          // start the app fullscreen
+	PlayFullscreen bool              `toml:"play_fullscreen"`     // run ScummVM fullscreen and keep the app fullscreen around it
+	NoLaunchAnim   bool              `toml:"no_launch_animation"` // start games at once, without the theme's box animation
+	Mute           bool              `toml:"mute"`                // no UI sounds or video sound; also keeps the audio device closed
 	// Controls rebinds actions ("info", "flip"…) to key names ("F1") and "Pad <button>" ("Pad R2");
 	// actions left out keep their defaults.
-	Controls  map[string][]string `toml:"controls"`
-	GameDirs  []string            `toml:"game_dirs"`  // scanned for games
-	AssetDirs []string            `toml:"asset_dirs"` // extra folders with cover/spine images
-	MediaDir  string              `toml:"media_dir"`  // where downloaded media goes; empty = the cache folder's art/
-	ThemeDirs []string            `toml:"theme_dirs"` // extra folders containing theme folders
-	Icon      string              `toml:"icon"`       // window icon image; empty = OS default
-	Scrapers  Scrapers            `toml:"scrapers"`
-	path      string
+	Controls map[string][]string `toml:"controls"`
+	GameDirs []string            `toml:"game_dirs"` // scanned for games
+	// CustomSystems are systems made in settings ("steam"), listed with no folder: their games
+	// are custom games (a command each), kept in library.json.
+	CustomSystems []string `toml:"custom_systems"`
+	AssetDirs     []string `toml:"asset_dirs"` // extra folders with cover/spine images
+	MediaDir      string   `toml:"media_dir"`  // where downloaded media goes; empty = the cache folder's art/
+	ThemeDirs     []string `toml:"theme_dirs"` // extra folders containing theme folders
+	Icon          string   `toml:"icon"`       // window icon image; empty = OS default
+	Scrapers      Scrapers `toml:"scrapers"`
+	path          string
 }
 
 type Scrapers struct {
@@ -143,7 +150,18 @@ func (c *Config) Save() error {
 		return err
 	}
 	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(buf.Bytes())
+	if err == nil {
+		err = f.Sync() // else a power cut right after the rename can leave an empty config.toml
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
 	return os.Rename(tmp, c.path)
@@ -157,17 +175,19 @@ func (c *Config) ThemeSearchDirs() []string {
 	return append([]string{filepath.Join(filepath.Dir(c.path), "themes")}, c.ThemeDirs...)
 }
 
+// ExpandHome expands a leading ~ in p to the home folder.
+func ExpandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[1:])
+		}
+	}
+	return p
+}
+
 // CleanDir expands a leading ~, makes the path absolute and checks it is a directory.
 func CleanDir(p string) (string, error) {
-	p = strings.TrimSpace(p)
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		p = filepath.Join(home, p[1:])
-	}
-	abs, err := filepath.Abs(p)
+	abs, err := filepath.Abs(ExpandHome(strings.TrimSpace(p)))
 	if err != nil {
 		return "", err
 	}

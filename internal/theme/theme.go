@@ -322,7 +322,7 @@ func Default() Theme {
 var builtin embed.FS
 
 // shared holds pictures of each system any theme can name: logos/, controllers/ and machines/
-// <system>.png (from ScreenScraper). A theme's own file at the same path wins.
+// <system>.png (free pictures from Wikimedia Commons, see systems/CREDITS.md). A theme's own file at the same path wins.
 //
 //go:embed systems
 var shared embed.FS

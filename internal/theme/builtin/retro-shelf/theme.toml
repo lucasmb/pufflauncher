@@ -28,7 +28,7 @@ game_art = []               # no fan art behind the shelves; ["fanart", "screens
 gloss = 0.6              # light on glossy box spines and fronts
 flip = true
 zoom = 1.06       # 1 = no growing
-launch = "pixel"  # open, zoom, pixel or none
+launch = "open"   # open, zoom, pixel or none
 launch_time = 1.6 # seconds
 media = "auto"    # auto (per game), cd, floppy or cartridge
 

@@ -385,7 +385,8 @@ gloss = 0            # 0..1 light caught on glossy box fronts and spines (shelf 
 launch = "open"      # when its game starts: open (the case swings open and the disc slides into a slot),
                      # zoom (the box flies to the middle), pixel (it flies there breaking up into big
                      # pixels like an 8-bit sprite, at 12 frames a second, with a block loading bar) or none
-launch_time = 1.6    # seconds, 0..5; the game starts once it is done
+launch_time = 1.6    # seconds, 0..5; the game starts once it is done (settings → Launch animation
+                     # Off skips it for every theme)
 media = "auto"       # what "open" slides into the drive: auto, cd, floppy or cartridge
 ```
 
@@ -492,9 +493,10 @@ What it uses:
 **Getting system pictures from ScreenScraper.** Each system on ScreenScraper has media of its own:
 `controller`, `photo`, `wheel` (logo), `background`, `bezel-16-9`, `bezel-4-3` and more. The
 `systemesListe.php` API call lists them with a download URL per region (it needs a developer id and your
-login, as the game scraper does). pufftheme took `controller` (ScummVM has none, so it uses `photo`) and
-`bezel-16-9`, preferring the `us`, then `wor`, `eu` and `jp` regions. Save each one as
-`<system folder name>.png` (`megadrive.png`, `genesis.png`: both are system 1 on ScreenScraper).
+login, as the game scraper does). Save each one as `<system folder name>.png` (`megadrive.png`,
+`genesis.png`: both are system 1 on ScreenScraper). These are the community's uploads: fine in your own copy of a
+theme, but check their terms before sharing a theme that carries them. The built-in pictures come from Wikimedia
+Commons instead (`internal/theme/systems/CREDITS.md`).
 
 ## Tips
 

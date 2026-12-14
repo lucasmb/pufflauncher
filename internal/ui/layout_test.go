@@ -73,10 +73,8 @@ func TestFitShelfDividers(t *testing.T) {
 			n := string(rune('A'+i)) + "x"
 			games = append(games, library.Game{ID: n, Name: n, System: "snes"})
 		}
-		a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{Games: games}, system: "snes", opened: true, cfg: &config.Config{Zoom: -1}}
-		a.mu.Lock() // as Update holds it: refilter starts the info reader, which takes it
+		a := &app{th: th, w: 1280, h: 800, scale: 1, lib: &library.Library{Games: games}, system: "snes", opened: true, cfg: &config.Config{Zoom: -1}, infos: infosRead(games)}
 		a.refilter()
-		a.mu.Unlock()
 		a.fitShelf()
 		a.cols = a.computeCols()
 		rows := (a.nSlots() + a.cols - 1) / a.cols

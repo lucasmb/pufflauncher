@@ -24,9 +24,25 @@ import (
 // label names system sys in the UI.
 func label(sys string) string { return library.SystemOf(sys).Label }
 
-// refreshPresent finds the systems to list: those with a folder in a game dir. Done on
-// start, after scans and when settings close, never per frame. Caller holds a.mu (or is Run).
-func (a *app) refreshPresent() { a.present = library.Present(a.cfg.GameDirs) }
+// refreshPresent finds the systems to list: those with a folder in a game dir, then the custom
+// systems and any other system a custom game is in. Done on start, after scans and when settings
+// change them, never per frame. Caller holds a.mu (or is Run).
+func (a *app) refreshPresent() {
+	a.present = library.Present(a.cfg.GameDirs)
+	more := slices.Clone(a.cfg.CustomSystems)
+	if a.lib != nil {
+		for _, g := range a.lib.Games {
+			if g.Source == library.FromCustom {
+				more = append(more, g.Sys())
+			}
+		}
+	}
+	for _, s := range more {
+		if !slices.Contains(a.present, s) {
+			a.present = append(a.present, s)
+		}
+	}
+}
 
 // pick is one entry of the systems page.
 type pick struct {
@@ -59,7 +75,7 @@ func (a *app) picks() []pick {
 // sysInfo is system sys's label, maker, year and description: built in, then the theme's [systems.info].
 func (a *app) sysInfo(sys string) theme.SysInfo {
 	if sys == favSys {
-		return theme.SysInfo{Label: "Favorites", Description: "Your favorite games from every system (" + hint("favorite") + " in a library marks one)"}
+		return theme.SysInfo{Label: tr("Favorites"), Description: trf("Your favorite games from every system (%s in a library marks one)", hint("favorite"))}
 	}
 	s, o := library.SystemOf(sys), a.th.Systems.Info[sys]
 	return theme.SysInfo{Label: cmp.Or(o.Label, s.Label), Maker: cmp.Or(o.Maker, s.Maker), Year: cmp.Or(o.Year, s.Year), Description: o.Description}
@@ -140,13 +156,14 @@ func (a *app) sysNear(i, n int) float64 { return max(0, 1-math.Abs(a.sysOff(i, n
 // openGroup shows the library of a.system's group. Caller holds a.mu.
 func (a *app) openGroup(group string) {
 	a.group, a.opened, a.sel, a.scroll, a.scrollY, a.query, a.detail, a.drawer = group, true, 0, 0, 0, "", false, false
+	a.searching = false
 	a.refilter()
 }
 
 // leaveLibrary goes back from a folder to its system's library, onto that folder, or from a
 // system's library to the systems page. Caller holds a.mu.
 func (a *app) leaveLibrary() {
-	a.flipOn, a.detail, a.drawer = false, false, false
+	a.flipOn, a.detail, a.drawer, a.searching = false, false, false, false
 	if from := a.group; from != "" {
 		a.group, a.query, a.scroll = "", "", 0
 		a.refilter()
@@ -294,16 +311,23 @@ func b2i(b bool) int {
 	return 0
 }
 
+// dayNames and monthNames are the clock's, translated where shown (time.Format is English only).
+var (
+	dayNames   = [...]string{n("Sun"), n("Mon"), n("Tue"), n("Wed"), n("Thu"), n("Fri"), n("Sat")}
+	monthNames = [...]string{n("Jan"), n("Feb"), n("Mar"), n("Apr"), n("May"), n("Jun"), n("Jul"), n("Aug"), n("Sep"), n("Oct"), n("Nov"), n("Dec")}
+)
+
 func (a *app) drawSystems(dst *ebiten.Image) {
 	th := a.th
 	ps := a.picks()
-	title := "Choose a system"
+	title := tr("Choose a system")
 	if len(ps) == 0 {
-		title = "No system folders found"
+		title = tr("No system folders found")
 	}
 	tw, _ := measure(title, a.font)
 	a.drawText(dst, title, a.font, (float64(a.w)-tw)/2, a.px(th.Pad+th.FontSize*0.8), th.Accent)
-	clock := time.Now().Format("Mon 2 Jan   15:04")
+	now := time.Now()
+	clock := fmt.Sprintf("%s %d %s   %s", tr(dayNames[now.Weekday()]), now.Day(), tr(monthNames[now.Month()-1]), now.Format("15:04"))
 	cw, _ := measure(clock, a.font)
 	a.drawText(dst, clock, a.font, float64(a.w)-a.px(th.Pad)-cw, a.px(th.Pad+th.FontSize*0.8), th.Text)
 	layout := a.sysLayout()
@@ -325,7 +349,7 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 			inf := a.sysInfo(p.system)
 			switch {
 			case s == "count":
-				meta = append(meta, fmt.Sprintf("%d games", p.count))
+				meta = append(meta, trf("%d games", p.count))
 			case s == "maker" && inf.Maker != "":
 				meta = append(meta, inf.Maker)
 			case s == "year" && inf.Year > 0:
@@ -419,10 +443,10 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 			y += a.px(th.FontSize * 1.4)
 		}
 	}
-	help := helpLine(tip{moves(), "wheel", "choose"}, tip{hint("ok"), "click", "open"}, tip{hint("menu"), "right-click", "settings"},
-		tip{hint("rescan"), "", "rescan folders"}, tip{hint("fullscreen"), "", "fullscreen"})
+	help := helpLine(tip{moves(), tr("wheel"), tr("choose")}, tip{hint("ok"), tr("click"), tr("open")}, tip{hint("menu"), tr("right-click"), tr("settings")},
+		tip{hint("rescan"), "", tr("rescan folders")}, tip{hint("fullscreen"), "", tr("fullscreen")})
 	if len(ps) == 0 {
-		help = "Put games in system folders (scummvm/, dos/, snes/, psx/… as in ES-DE) inside a game folder, then add it in settings: " + hint("menu")
+		help = trf("Put games in system folders (scummvm/, dos/, snes/, psx/… as in ES-DE) inside a game folder, then add it in settings: %s", hint("menu"))
 	}
 	st := a.statusLine(help)
 	if w := float64(a.w) - 2*a.px(th.Pad) - a.barWidth(); a.barWidth() > 0 {
@@ -544,10 +568,10 @@ func (a *app) onceImage(key string, read func() ([]byte, error)) *ebiten.Image {
 	switch {
 	case errors.Is(err, fs.ErrNotExist): // themes may picture only some systems
 	case err != nil:
-		a.status = "theme image: " + err.Error()
+		a.status = trf("theme image: %s", err)
 	default:
 		if m, err := art.DecodeReader(bytes.NewReader(b), 1024); err != nil {
-			a.status = "theme image: " + err.Error()
+			a.status = trf("theme image: %s", err)
 		} else {
 			img = ebiten.NewImageFromImage(m)
 		}

@@ -29,6 +29,7 @@ const (
 	FromDir     Source = "dir"     // plain game folder
 	FromArchive Source = "archive" // sqsh image
 	FromROM     Source = "rom"     // ROM, disc image or zipped game file
+	FromCustom  Source = "custom"  // made in settings: runs Command; no Path, scans leave it be
 )
 
 // The systems with code of their own; the others in Systems are ROM systems. Each is the
@@ -68,6 +69,11 @@ type Game struct {
 	// Missing games were not found by the last scan (drive unplugged, ScummVM not found).
 	// They are hidden but keep their data, and come back as they were when found again.
 	Missing bool `json:"missing,omitempty"`
+	// A custom game (FromCustom) runs Command, a shell command line, in Dir; its pictures are
+	// in Assets, named by kind (cover.png, fanart.jpg, screenshot.png, logo.png, video.mp4…).
+	Command string `json:"command,omitempty"`
+	Dir     string `json:"dir,omitempty"`
+	Assets  string `json:"assets,omitempty"`
 }
 
 // forgetAfter is how long a missing game is kept before a scan drops it for good.
@@ -180,6 +186,16 @@ func (l *Library) Save() error {
 	return nil
 }
 
+// AddCustom adds a custom game named name to system sys and returns it.
+func (l *Library) AddCustom(sys, name string) *Game {
+	used := map[string]bool{}
+	for _, g := range l.Games {
+		used[g.ID] = true
+	}
+	l.Games = append(l.Games, Game{ID: uniqueID(slug(name), used), Name: name, Source: FromCustom, System: sys, Added: time.Now().Unix()})
+	return &l.Games[len(l.Games)-1]
+}
+
 // Find returns the game with id, or nil.
 func (l *Library) Find(id string) *Game {
 	for i := range l.Games {
@@ -203,9 +219,17 @@ func (l *Library) Scan(bin string, roots []string) (skipped []string, err error)
 // ScanSystem is Scan for one system's folders (only, a folder name like "snes"); the other
 // systems' games are kept as they are. "" scans them all.
 func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped []string, err error) {
+	var games, custom []Game // custom games are on no disk: kept as they are
+	for _, g := range l.Games {
+		if g.Source == FromCustom {
+			custom = append(custom, g)
+		} else {
+			games = append(games, g)
+		}
+	}
 	old := map[string]Game{}    // keyed by source+path, which is stable across scans
 	legacy := map[string]Game{} // a .scummvm file right in scummvm/ once had that folder as its path
-	for _, g := range l.Games {
+	for _, g := range games {
 		old[string(g.Source)+"|"+g.Path] = g
 		if g.Source == FromDir && g.GameID != "" {
 			legacy[g.Path+"|"+g.GameID] = g
@@ -255,7 +279,7 @@ func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped [
 	now := time.Now()
 	seen := map[string]bool{}
 	var kept []Game // other systems' games, when only one is scanned
-	for _, o := range l.Games {
+	for _, o := range games {
 		if !want(o.Sys()) {
 			seen[string(o.Source)+"|"+o.Path] = true
 			kept = append(kept, o)
@@ -291,7 +315,7 @@ func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped [
 	// A game moved to another folder (as the ES-DE layout asks) is the same game: a new one
 	// with the same system and file/folder name as exactly one old one not found takes it over.
 	gone := map[string][]Game{}
-	for _, o := range l.Games {
+	for _, o := range games {
 		if !seen[string(o.Source)+"|"+o.Path] && o.Source != FromTarget {
 			k := o.Sys() + "|" + filepath.Base(o.Path)
 			gone[k] = append(gone[k], o)
@@ -308,13 +332,13 @@ func (l *Library) ScanSystem(bin string, roots []string, only string) (skipped [
 		seen[string(o.Source)+"|"+o.Path] = true // moved, not missing
 		delete(gone, k)
 	}
-	for _, o := range l.Games { // not found this time: keep a while, hidden
+	for _, o := range games { // not found this time: keep a while, hidden
 		if !seen[string(o.Source)+"|"+o.Path] && o.Source != FromTarget && o.Seen != 0 && now.Sub(time.Unix(o.Seen, 0)) < forgetAfter {
 			o.Missing = true
 			found = append(found, o)
 		}
 	}
-	found = append(found, kept...)
+	found = append(append(found, kept...), custom...)
 	// Known games get their IDs first, so a new game of the same name can't take an old
 	// one's ID (and with it that game's save folder, saves/<id>). A repeated ID (older scans
 	// gave .scummvm files right in scummvm/ one shared ID) stays with the game named like it

@@ -368,3 +368,30 @@ func TestMediaName(t *testing.T) {
 		t.Errorf("file %s", got)
 	}
 }
+
+func TestScanKeepsCustomGames(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "snes"), 0o755)
+	os.WriteFile(filepath.Join(root, "snes", "Hades.sfc"), nil, 0o644) // a ROM named like one: must not take it over
+	l := &Library{}
+	steam := l.AddCustom("steam", "Hades")
+	steam.Command = "steam steam://rungameid/1145360"
+	snes := l.AddCustom(SNES, "Hades")
+	if steam.ID == snes.ID {
+		t.Fatalf("same id %q", steam.ID)
+	}
+	want := slices.Clone(l.Games)
+	for _, only := range []string{"", SNES, "steam"} {
+		if _, err := l.ScanSystem("", []string{root}, only); err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range want {
+			if g := l.Find(w.ID); g == nil || !reflect.DeepEqual(*g, w) {
+				t.Errorf("scan %q: %+v became %+v", only, w, g)
+			}
+		}
+		if len(l.Games) != 3 {
+			t.Errorf("scan %q: %d games", only, len(l.Games))
+		}
+	}
+}

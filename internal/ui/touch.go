@@ -128,26 +128,19 @@ func (a *app) barButtons() []barButton {
 	if a.menu.open {
 		toggle = (*app).closeMenu
 	}
-	bs := []barButton{
-		{"Back", func(*app) { BackPressed.Store(true) }},
-		{"Menu", toggle}, // all else is in it
-	}
-	if TextInput != nil && a.opened && !a.menu.open { // no keyboard to type a search on
-		bs = append([]barButton{{"Search", (*app).search}}, bs...)
-	}
-	return bs
+	return []barButton{{tr("Menu"), toggle}} // all else is in it (Back is the system's; Search is a settings row)
 }
 
 // search asks the host's text box for the search. Caller holds a.mu.
 func (a *app) search() {
 	q := a.query
 	go func() {
-		q, ok, err := TextInput("Search", q, false)
+		q, ok, err := TextInput(tr("Search"), q, false)
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		switch {
 		case err != nil:
-			a.status = "Search: " + err.Error()
+			a.status = trf("Search: %s", err)
 		case ok && a.opened:
 			a.query, a.sel, a.scroll, a.scrollY = strings.TrimSpace(q), 0, 0, 0
 			a.refilter()

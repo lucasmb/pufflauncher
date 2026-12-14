@@ -212,6 +212,9 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 			ex, ey, in = v3{1, 0, 0}, v3{0, cos, sin}, v3{0, -sin, cos}
 		default:
 			ctr = front.add(v3{r * sin, 0, r * (1 - cos)})
+			if ring.Boxes == "flat" { // a row: the ones beside the zoomed front one make room for it, so the gaps can be tight
+				ctr.x += math.Copysign(bw*(th.Box.Zoom-1)/2*math.Min(1, math.Abs(ang)/step), ang)
+			}
 			ex, ey, in = v3{cos, 0, sin}, v3{0, 1, 0}, v3{-sin, 0, cos}
 		}
 		near := math.Max(0, 1-math.Abs(ang)/step)
@@ -366,10 +369,10 @@ func (a *app) drawCarousel(dst *ebiten.Image) {
 // focusRing draws the accent outline ow wide around the front game's x, y, w, h, with a soft
 // glow outside it, at strength k (0..1) so it fades in as the game turns to the front.
 func (a *app) focusRing(dst *ebiten.Image, x, y, w, h, ow, k float64) {
-	r := a.px(6)
-	for g := 4.0; g >= 1; g-- { // the glow: wider and fainter going out
-		e := ow * g * 1.5
-		strokeRound(dst, x-e, y-e, w+2*e, h+2*e, r+e, ow*1.5, dim(a.th.Accent, uint8(k*float64(70-14*g))))
+	r := a.px(3)                // nearly square: crisp, as the pictures' own corners
+	for g := 3.0; g >= 1; g-- { // the glow: a tight halo, fainter going out
+		e := ow * (g + 0.5)
+		strokeRound(dst, x-e, y-e, w+2*e, h+2*e, r+e, ow, dim(a.th.Accent, uint8(k*float64(48-12*g))))
 	}
 	strokeRound(dst, x-ow/2, y-ow/2, w+ow, h+ow, r, ow, dim(a.th.Accent, uint8(255*k)))
 }

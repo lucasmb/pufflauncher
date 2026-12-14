@@ -32,8 +32,8 @@ var exts = []string{".png", ".jpg", ".jpeg", ".webp"}
 // Find returns the cover and spine image paths for g; either may be "".
 func Find(g library.Game, artDirs []string) (cover, spine string) {
 	keys := []string{g.ID, g.Name, library.ArtKey(g)} // art key: shared by versions of a game
-	own := ""
-	if g.Source != library.FromTarget {
+	own := g.Assets                                   // a custom game's pictures folder
+	if g.Source != library.FromTarget && g.Source != library.FromCustom {
 		base := filepath.Base(g.Path)
 		keys = append(keys, strings.TrimSuffix(base, filepath.Ext(base)))
 		own = g.Path
@@ -108,11 +108,22 @@ func index(dir string) map[string]string {
 	if err != nil {
 		return nil // a missing art dir just has no art
 	}
-	idxMu.Lock()
-	c, ok := idxCache[dir]
-	idxMu.Unlock()
-	if ok && c.mod.Equal(st.ModTime()) {
-		return c.m
+	cached := func() (map[string]string, bool) {
+		idxMu.Lock()
+		defer idxMu.Unlock()
+		c, ok := idxCache[dir]
+		return c.m, ok && c.mod.Equal(st.ModTime())
+	}
+	if m, ok := cached(); ok {
+		return m
+	}
+	// one listing per folder: the loaders asking at once wait for it (a big covers folder
+	// on an SD card takes ~250 ms, and four of them listed it side by side)
+	l, _ := listing.LoadOrStore(dir, &sync.Mutex{})
+	l.(*sync.Mutex).Lock()
+	defer l.(*sync.Mutex).Unlock()
+	if m, ok := cached(); ok {
+		return m
 	}
 	ents, _ := os.ReadDir(dir)
 	m := make(map[string]string, len(ents))
@@ -135,6 +146,7 @@ type dirIndex struct {
 var (
 	idxMu    sync.Mutex
 	idxCache = map[string]dirIndex{}
+	listing  sync.Map // folder → *sync.Mutex held while it is listed
 )
 
 // Decode loads an image and shrinks it to at most maxH pixels tall to save GPU memory.

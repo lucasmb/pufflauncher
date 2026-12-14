@@ -93,7 +93,7 @@ func shelfSize(shape string, bw, bh float64) (w, h float64) {
 // aspect is b's width over its height.
 func aspect(b image.Rectangle) float64 { return float64(b.Dx()) / float64(max(b.Dy(), 1)) }
 
-var mediumLabels = map[string]string{"cd": "CD", "floppy": "Floppy disk", "cartridge": "Cartridge"}
+var mediumLabels = map[string]string{"cd": n("CD"), "floppy": n("Floppy disk"), "cartridge": n("Cartridge")}
 
 var (
 	silver = theme.Color{R: 0xc8, G: 0xcc, B: 0xd4, A: 0xff}

@@ -14,7 +14,6 @@ decor_width = 120
 [box]
 gloss = 0.6              # light on glossy box spines and fronts
 zoom = 1.1         # the selected box stands out
-launch = "zoom"
 
 [pane]
 position = "right"   # 45% of the window, as in Retro Shelf

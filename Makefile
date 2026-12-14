@@ -25,7 +25,7 @@ OUT  ?=
 ICON ?= internal/ui/icon.png
 WINRES := github.com/tc-hib/go-winres@v0.3.3
 
-.PHONY: help build run dev profile test race vet fmt fmt-check check cross appimage clean pack scrape bump next-version
+.PHONY: help build run dev profile test race vet fmt fmt-check check cross appimage notices clean pack scrape bump next-version
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -80,6 +80,7 @@ APPIMAGETOOL ?= $(or $(shell command -v appimagetool 2>/dev/null),$(DIST)/appima
 appimage: ## build dist/pufflauncher-linux-x86_64.AppImage, with the app icon and a menu entry
 	rm -rf $(APPDIR) && mkdir -p $(APPDIR)/usr/bin $(APPDIR)/usr/share/icons/hicolor/256x256/apps
 	go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(APPDIR)/usr/bin/pufflauncher $(PKG)
+	cp LICENSE THIRD_PARTY_NOTICES.txt $(APPDIR)/
 	cp internal/ui/icon.png $(APPDIR)/pufflauncher.png
 	cp internal/ui/icon.png $(APPDIR)/usr/share/icons/hicolor/256x256/apps/pufflauncher.png
 	ln -s pufflauncher.png $(APPDIR)/.DirIcon
@@ -88,6 +89,16 @@ appimage: ## build dist/pufflauncher-linux-x86_64.AppImage, with the app icon an
 	test -x $(APPIMAGETOOL) || { curl -fL -o $(DIST)/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage && chmod +x $(DIST)/appimagetool; }
 	ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 $(APPIMAGETOOL) --no-appstream $(APPDIR) $(APPIMAGE)
 	@ls -lh $(APPIMAGE)
+
+notices: ## regenerate THIRD_PARTY_NOTICES.txt: the license of every module built into the desktop binaries
+	{ echo "pufflauncher is GPL-3.0-or-later (see LICENSE). It is built with these modules, under their own licenses."; \
+	  echo "Bundled fonts carry their SIL Open Font License beside them (internal/ui/promptfont, internal/theme/builtin/pufftheme/fonts);"; \
+	  echo "the system pictures' authors and licenses are in internal/theme/systems/CREDITS.md."; \
+	  for os in linux darwin windows; do GOOS=$$os go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' $(PKG); done | sort -u | \
+	  while read -r mod ver dir; do \
+	    printf '\n\n==== %s %s ====\n\n' "$$mod" "$$ver"; \
+	    cat $$(ls "$$dir" | grep -i -E '^(licen[cs]e|copying|unlicense|notice)' | sed "s|^|$$dir/|"); \
+	  done; } > THIRD_PARTY_NOTICES.txt
 
 pack: ## convert games to .sqsh: make pack SRC="folder/ game.zip" [COMP=xz] [OUT=dir]
 	@test -n "$(SRC)" || { echo 'usage: make pack SRC="path/to/folder path/to/game.zip" [COMP=zstd|xz|gzip] [OUT=dir]'; exit 2; }
