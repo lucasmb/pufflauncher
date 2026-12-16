@@ -3,17 +3,20 @@ package scrape
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lucasmb/pufflauncher/internal/art"
 	"github.com/lucasmb/pufflauncher/internal/library"
 )
 
@@ -33,16 +36,36 @@ type ScreenScraper struct {
 // devID and devPassword identify pufflauncher to ScreenScraper. They are requested once
 // per app on the ScreenScraper forum and set at build time:
 //
-//	make build SS_DEVID=... SS_DEVPASSWORD=...
+//	make build SS_DEVID=... SS_DEVPASSWORD=...   (or put them in .env)
 //
 // PUFFLAUNCHER_SS_DEVID / PUFFLAUNCHER_SS_DEVPASSWORD override them at run time.
+//
+// Values given with -X are encoded by tools/ldval.
 var devID, devPassword string
 
 func devCreds() (id, pass string) {
-	return cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVID"), devID), cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVPASSWORD"), devPassword)
+	return cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVID"), decodeLD(devID)), cmp.Or(os.Getenv("PUFFLAUNCHER_SS_DEVPASSWORD"), decodeLD(devPassword))
 }
 
-const scummvmSystem = 123 // ScreenScraper's system id for ScummVM
+var ldKey = []byte{0x5a, 0xc3, 0x17, 0x9e, 0x42, 0xf0, 0x2b, 0x88, 0x61, 0xd4, 0x0c, 0xb7, 0x39, 0xe5, 0x73, 0xaf}
+
+// EncodeLD encodes a value for -ldflags -X; decodeLD reads it back ("" if it isn't one).
+func EncodeLD(s string) string { return hex.EncodeToString(xorLD([]byte(s))) }
+
+func decodeLD(s string) string {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return ""
+	}
+	return string(xorLD(b))
+}
+
+func xorLD(b []byte) []byte {
+	for i := range b {
+		b[i] ^= ldKey[i%len(ldKey)]
+	}
+	return b
+}
 
 // NewScreenScraper uses the built-in developer ID and the user's account (may be empty).
 func NewScreenScraper(user, pass string) *ScreenScraper {
@@ -127,16 +150,119 @@ func pickText(ts []ssText, byRegion bool, prefs []string) string {
 	return ""
 }
 
+// ssDOS and ssWindows are ScreenScraper's PC systems. ScummVM games are looked up only there:
+// their PC boxes, not ScreenScraper's ScummVM entries, whose art is ScummVM-branded.
+const ssDOS, ssWindows = 135, 138
+
 func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error) {
-	q := url.Values{
-		"devid": {s.DevID}, "devpassword": {s.DevPassword}, "softname": {"pufflauncher"},
-		"output": {"json"}, "systemeid": {strconv.Itoa(scummvmSystem)},
-		"romtype": {"rom"}, "romnom": {library.Title(g.Name)},
+	sys := library.SystemOf(g.Sys()).SSID
+	if sys == 0 {
+		return Result{}, ErrNotFound // a system ScreenScraper doesn't have
 	}
+	systems := []int{sys}
+	if g.Sys() == library.ScummVM {
+		systems = []int{ssDOS, ssWindows}
+	}
+	names := []string{library.Query(g)} // ScummVM's own title first: a folder may be named in any language
+	if t := library.Title(g.Name); t != names[0] {
+		names = append(names, t)
+	}
+	for _, name := range names {
+		for _, id := range systems {
+			if r, err := s.find(ctx, name, id); !errors.Is(err, ErrNotFound) {
+				return r, err
+			}
+		}
+	}
+	return Result{}, ErrNotFound
+}
+
+// query holds the credentials every API call takes.
+func (s *ScreenScraper) query() url.Values {
+	q := url.Values{"devid": {s.DevID}, "devpassword": {s.DevPassword}, "softname": {"pufflauncher"}, "output": {"json"}}
 	if s.User != "" {
 		q.Set("ssid", s.User)
 		q.Set("sspassword", s.Password)
 	}
+	return q
+}
+
+// Logo is system sys's downloaded logo in media folder dir (<system>/system/logo.png beside
+// the media kinds' folders), or "" if it has none yet.
+func Logo(dir, sys string) string {
+	return cmp.Or(art.Lookup(filepath.Join(dir, sys, "system"), []string{"logo"}, imageExts),
+		art.Lookup(filepath.Join(dir, sys), []string{logoName}, imageExts)) // where older versions kept it
+}
+
+const logoName = "system-logo" // older versions' <system>/system-logo.png
+
+// SystemLogos downloads ScreenScraper's logo ("wheel") into dir/<system>/system/ for each of systems
+// (folder names) that ScreenScraper has and that has none yet, with one list call for all of
+// them. It returns how many it got.
+func (s *ScreenScraper) SystemLogos(ctx context.Context, systems []string, dir string) (got int, err error) {
+	todo := map[int]string{}
+	for _, sys := range systems {
+		id := library.SystemOf(sys).SSID
+		if id == library.SystemOf("mame").SSID && sys != "mame" {
+			continue // fbneo and arcade look games up among MAME's, but its logo isn't theirs
+		}
+		if id != 0 && Logo(dir, sys) == "" {
+			todo[id] = sys
+		}
+	}
+	if len(todo) == 0 {
+		return 0, nil
+	}
+	b, err := s.call(ctx, s.Base+"/systemesListe.php?"+s.query().Encode())
+	if err != nil {
+		return 0, err
+	}
+	var resp struct {
+		Response struct {
+			Systemes []struct {
+				ID     int `json:"id"`
+				Medias []struct {
+					Type   string `json:"type"`
+					Region string `json:"region"`
+					URL    string `json:"url"`
+				} `json:"medias"`
+			} `json:"systemes"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return 0, fmt.Errorf("ScreenScraper systems list: %w", err)
+	}
+	for _, sy := range resp.Response.Systemes {
+		sys, ok := todo[sy.ID]
+		if !ok {
+			continue
+		}
+		u := ""
+		for _, r := range append(slices.Clone(ssRegions), "") { // the world logo, else the nearest region's, else any
+			for _, m := range sy.Medias {
+				if m.Type == "wheel" && (m.Region == r || r == "") && u == "" {
+					u = m.URL
+				}
+			}
+		}
+		if u == "" {
+			continue
+		}
+		if _, err := download(ctx, u, filepath.Join(dir, sys, "system", "logo")); err != nil {
+			slog.Warn("system logo", "system", sys, "err", err)
+			continue
+		}
+		got++
+	}
+	return got, nil // a failed logo is logged; the others still count
+}
+
+// find looks a game up by name among ScreenScraper system sys's games.
+func (s *ScreenScraper) find(ctx context.Context, name string, sys int) (Result, error) {
+	q := s.query()
+	q.Set("systemeid", strconv.Itoa(sys))
+	q.Set("romtype", "rom")
+	q.Set("romnom", name)
 	b, err := s.call(ctx, s.Base+"/jeuInfos.php?"+q.Encode())
 	if err != nil {
 		return Result{}, err
@@ -169,6 +295,7 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 	var meta struct {
 		Response struct {
 			Jeu struct {
+				Noms        []ssText `json:"noms"` // the title, per region
 				Synopsis    []ssText `json:"synopsis"`
 				Dates       []ssText `json:"dates"`
 				Developpeur ssText   `json:"developpeur"`
@@ -176,6 +303,14 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 				Genres      []struct {
 					Noms []ssText `json:"noms"`
 				} `json:"genres"`
+				Note    ssText `json:"note"`
+				Joueurs ssText `json:"joueurs"`
+				Rom     struct {
+					Support string `json:"romsupporttype"`
+				} `json:"rom"`
+				Classifications []struct {
+					Type, Text string
+				} `json:"classifications"`
 			} `json:"jeu"`
 		} `json:"response"`
 	}
@@ -203,7 +338,7 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 				types = append(types, m.Type)
 			}
 		}
-		slog.Debug("screenscraper media", "game", g.Name, "types", types)
+		slog.Debug("screenscraper media", "game", name, "system", sys, "types", types)
 	}
 	r := Result{Cover: ssImage(pick("box-2D")), Spine: ssImage(pick("box-2D-side")), Manual: pick("manuel"),
 		Video: cmp.Or(pick("video-normalized"), pick("video"))}
@@ -219,9 +354,20 @@ func (s *ScreenScraper) Find(ctx context.Context, g library.Game) (Result, error
 		}
 	}
 	info := Info{
+		Name:        pickText(mj.Noms, true, ssRegions),
 		Description: pickText(mj.Synopsis, false, ssLangs),
 		Developer:   mj.Developpeur.Text,
 		Publisher:   mj.Editeur.Text,
+		Score:       mj.Note.Text,
+		Support:     mj.Rom.Support,
+		Players:     mj.Joueurs.Text,
+	}
+	for _, sys := range []string{"PEGI", "ESRB", "USK", "CERO"} { // first rating system it has, in this order
+		for _, c := range mj.Classifications {
+			if c.Type == sys && info.Rating == "" {
+				info.Rating = sys + " " + c.Text
+			}
+		}
 	}
 	if d := pickText(mj.Dates, true, ssRegions); len(d) >= 4 {
 		info.Year = d[:4]

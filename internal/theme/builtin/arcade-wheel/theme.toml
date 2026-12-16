@@ -1,0 +1,42 @@
+# Arcade Wheel: game logos on the rim of a big spin wheel whose hub sits off the right edge;
+# it turns clockwise as you go down the list,
+# with the selected game's art and info on the left and its fan art behind everything.
+# Logos and marquees come from ScreenScraper: turn on "Logo (wheel)" (and "Fan art") in
+# Settings → What to download. Games without a logo show their name instead.
+name = "Arcade Wheel"
+layout = "carousel"
+
+[shelf]
+box_width = 380    # logos fit inside this box, keeping their shape
+box_height = 140
+
+[carousel]
+orientation = "wheel" # a flat spin wheel; "vertical" is a drum turning top to bottom
+position = "right"   # the wheel hugs the right edge; far logos curve towards it
+art = "logo"         # logo or marquee
+spacing = 10         # degrees between logos on the rim
+radius = 1000        # bigger is flatter (it grows by itself so logos never overlap)
+boxes = "flat"
+
+[box]
+zoom = 1.15       # the logo in front stands out
+flip = false      # logos have no back
+
+[background]
+game_art = ["fanart", "screenshot"]
+dim = 0.55
+
+[effects]
+vignette = 0.5
+
+[pane]
+position = "left"
+size = 0.33
+sections = ["system", "art", "title", "details", "media", "description"]
+
+# The systems page: cards in one row, scrolling sideways around the selected system.
+[systems]
+layout = "strip"
+show = ["image", "label", "maker", "year", "count"]
+item_width = 300
+item_height = 180

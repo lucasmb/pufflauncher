@@ -1,0 +1,66 @@
+# Puff Row: everything in one row. The systems page slides a row of consoles sideways, the one in
+# the middle zoomed in; a library is a row of big game pictures, the one in front zoomed, lit
+# and outlined, the others dimmed. Enter (or a click) on a game slides its info in from the
+# right; Enter again plays it, Back closes it. Settings → Game art picks cover, cartridge, title
+# logo… for each game. Built on Pufftheme (font, background, system histories).
+name = "Puff Row"
+library = "pufftheme"
+caption = "name"         # the selected game's name under the row
+
+[count]
+position = "caption"
+
+# ---- systems page ----------------------------------------------------------
+[systems]
+layout = "strip"         # one row, sliding to the selected system
+show = ["image", "label", "count", "description"]
+image = "machines/{system}.png"   # the built-in console pictures
+logo = false             # the picture and the name, not the logo
+item_width = 300
+item_height = 260
+gap = 30
+cards = false            # floating: the ones beside the middle are dimmed
+
+[box]
+zoom = 1.35              # the system in the middle and the game in front grow by this much
+
+# ---- library ---------------------------------------------------------------
+[shelf]
+box_width = 300         # each game fits this box, in its own shape: landscape boxes use the width
+box_height = 330
+
+[carousel]
+spacing = 6.2            # a ring so big and flat it reads as a row: one box (300) and a small gap apart
+radius = 3000
+reflection = 0.12
+art = "cover"            # settings → Game art: cover, 3D box, cartridge / disc, title logo, title screen
+boxes = "flat"
+dim = 0.55               # darken the games beside the front one
+outline = 2              # accent outline and glow around the front one
+
+# ---- the info drawer -------------------------------------------------------
+[pane]
+position = "right"
+drawer = true            # hidden until a game is picked; slides in over the row
+size = 0.36
+fill = true
+shadow = 0.7
+sections = ["system", "art", "title", "details", "media", "description"]
+
+[aspect."4:3".pane]
+position = "right"
+size = 0.45
+sections = ["system", "art", "title", "details", "media", "description"]
+
+[aspect."1:1".systems]
+layout = "strip"
+item_width = 220
+item_height = 220
+gap = 20
+cards = false
+show = ["image", "label", "count"]
+
+[aspect."1:1".pane]
+position = "right"
+size = 0.9
+sections = ["art", "title", "details", "description"]

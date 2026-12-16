@@ -1,32 +1,38 @@
 # Showcase: box fronts face out like a shop display, with a CRT touch.
 name = "Showcase"
 layout = "fronts"
-
-[colors]
-background = "#0d1020"
-panel = "#161a33e6"
-text = "#e8ecff"
-text_dim = "#8d94c0"
-accent = "#5ee1ff"
-wall_top = "#1b2147"
-wall_bottom = "#07081a"
-plank = "#2b2f52"
-plank_edge = "#5a63a8"
+padding = 28
 
 [shelf]
-box_width = 140
-box_height = 196
-gap = 26
-plank_height = 14
-lift = 14
+box_width = 160
+box_height = 226
+gap = 30           # room between boxes
+plank_height = 24
+lift = 16
+row_gap = 34       # empty wall between shelves
+
+[box]
+depth = 0.14             # solid boxes, their sides turned to the middle of the shelf
+gloss = 0.7              # light on their glossy fronts
+zoom = 1.1         # the selected box stands out
+
+[background]
+game_art = []      # no fan art behind the games
 
 [effects]
-vignette = 0.45
-scanlines = 0.18
+vignette = 0.4
+scanlines = 0.08
+glow = 0.5         # light on the wall behind the shelves
 
 # The info pane for the selected game. Sections are stacked in the order listed;
 # leave one out to hide it. A pane wider than tall puts the art left of the text.
 [pane]
 position = "right"   # right, left, bottom or none
-size = 340           # width for right/left, height for bottom
-sections = ["art", "title", "details", "media", "description"]
+size = 0.45          # 45% of the window (or pixels: 400)
+sections = ["system", "art", "title", "details", "media", "description"]
+
+# The systems page: a grid of cards with maker, year and games count.
+[systems]
+layout = "grid"
+show = ["image", "label", "maker", "year", "count"]
+logo = true              # the system's logo from ScreenScraper, once downloaded, in place of its name

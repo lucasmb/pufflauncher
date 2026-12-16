@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -70,5 +71,10 @@ func TestOpenExtract(t *testing.T) {
 func TestSafeJoin(t *testing.T) {
 	if _, err := safeJoin("/x", "../etc/passwd"); err == nil {
 		t.Fatal("expected error for escaping path")
+	}
+	if runtime.GOOS == "windows" {
+		if _, err := safeJoin(`C:\x`, `dir/..\..\evil.bat`); err == nil {
+			t.Fatal("expected error for a backslash path escaping on Windows")
+		}
 	}
 }

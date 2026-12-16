@@ -26,6 +26,7 @@ import (
 
 	_ "golang.org/x/image/webp"
 
+	"github.com/lucasmb/pufflauncher/internal/art"
 	"github.com/lucasmb/pufflauncher/internal/library"
 )
 
@@ -139,59 +140,59 @@ func redact(url string) string { return secretParam.ReplaceAllString(url, "$1=**
 const maxImage = 20 << 20
 
 // download fetches an image and writes it to dst atomically, refusing non-images.
-func download(ctx context.Context, url, dst string) error {
+func download(ctx context.Context, url, dst string) (string, error) {
 	resp, err := get(ctx, client, url)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxImage+1))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(b) > maxImage {
-		return fmt.Errorf("image too large: %s", redact(url))
+		return "", fmt.Errorf("image too large: %s", redact(url))
 	}
 	_, format, err := image.DecodeConfig(bytes.NewReader(b))
 	if err != nil {
-		return fmt.Errorf("not an image: %s", redact(url))
+		return "", fmt.Errorf("not an image: %s", redact(url))
 	}
 	if format == "jpeg" {
 		format = "jpg"
 	}
 	dst += "." + format
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return "", err
 	}
 	tmp := dst + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(tmp, dst)
+	return dst, os.Rename(tmp, dst)
 }
 
 // downloadFile streams a manual or video to dst+ext, where ext comes from the file's
 // magic bytes (media URLs are often .php endpoints). Anything else is refused.
-func downloadFile(ctx context.Context, url, dst string) error {
+func downloadFile(ctx context.Context, url, dst string) (string, error) {
 	resp, err := get(ctx, bigClient, url)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	br := bufio.NewReader(resp.Body)
 	head, _ := br.Peek(12)
 	ext := fileExt(head)
 	if ext == "" {
-		return fmt.Errorf("not a PDF or video: %s", redact(url))
+		return "", fmt.Errorf("not a PDF or video: %s", redact(url))
 	}
 	dst += ext
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return "", err
 	}
 	tmp := dst + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
-		return err
+		return "", err
 	}
 	n, err := io.Copy(f, io.LimitReader(br, maxFile+1))
 	if cerr := f.Close(); err == nil {
@@ -202,9 +203,9 @@ func downloadFile(ctx context.Context, url, dst string) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
-		return err
+		return "", err
 	}
-	return os.Rename(tmp, dst)
+	return dst, os.Rename(tmp, dst)
 }
 
 const maxFile = 300 << 20 // scanned manuals can be big
@@ -227,45 +228,69 @@ var mediaExts = map[string][]string{"manual": {".pdf"}, "video": {".mp4", ".webm
 
 var imageExts = []string{".png", ".jpg", ".webp"} // what download saves
 
-// names are the file name stems g's media may have: the shared art key, then the
-// game id that older versions saved under.
-func names(g library.Game) []string { return []string{library.ArtKey(g.Name), g.ID} }
+// names are the file name stems g's media had in the old flat layout: the shared art key,
+// then the game id that older versions saved under.
+func names(g library.Game) []string { return []string{library.ArtKey(g), g.ID} }
 
-// Media returns g's downloaded manual, video or extra image ("manual", "video" or an
-// Extra.Name) in dir, or "".
+// Folder is g's folder in media folder dir in the older layout, where its media was kept by
+// kind: cover.png, spine.png, manual.pdf, video.mp4, info.json, box3d.png…
+func Folder(dir string, g library.Game) string { return filepath.Join(dir, library.MediaFolder(g)) }
+
+// Media returns g's manual, video or extra image ("manual", "video" or an Extra.Name) in
+// media or art folder dir, or "": in its kind's folder (see library.MediaFile), else where
+// older versions kept it, until it is migrated (see Migrate).
 func Media(dir string, g library.Game, kind string) string {
 	exts := mediaExts[kind]
 	if exts == nil {
 		exts = imageExts
 	}
-	for _, n := range names(g) {
-		for _, e := range exts {
-			p := filepath.Join(dir, n+"-"+kind+e)
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
-		}
+	if p := art.Kind(dir, g, kind, exts); p != "" {
+		return p
 	}
-	return ""
+	if p := art.Lookup(g.Assets, []string{kind}, exts); g.Assets != "" && p != "" { // a custom game's pictures folder
+		return p
+	}
+	if p := art.Lookup(Folder(dir, g), []string{kind}, exts); p != "" {
+		return p
+	}
+	var flat []string
+	for _, n := range names(g) {
+		flat = append(flat, n+"-"+kind)
+	}
+	return art.Lookup(dir, flat, exts)
 }
 
-// Info is what a provider knows about a game, saved as <art key>.json next to its art.
+// Info is what a provider knows about a game, saved as <system>/info/<name>.json.
 type Info struct {
+	Name        string `json:"name,omitempty"` // the game's proper title, shown in place of its file name
 	Description string `json:"description,omitempty"`
 	Year        string `json:"year,omitempty"`
 	Developer   string `json:"developer,omitempty"`
 	Publisher   string `json:"publisher,omitempty"`
 	Genre       string `json:"genre,omitempty"`
+	Rating      string `json:"rating,omitempty"`  // age rating, e.g. "PEGI 12"
+	Score       string `json:"score,omitempty"`   // review score out of 20 (ScreenScraper's "note")
+	Players     string `json:"players,omitempty"` // e.g. "1" or "1-2"
+	Support     string `json:"support,omitempty"` // what it shipped on, ScreenScraper's romsupporttype, e.g. "cd-disquette"
+	// Version is the infoVersion it was fetched with; older info is asked for once more.
+	Version int `json:"version,omitempty"`
 	// Checked is what a provider able to supply it has already been asked for,
 	// so games it has no manual/video/info for are not re-queried every run.
 	Checked Need `json:"checked"`
 }
 
+// infoVersion goes up when Info gains fields, so games scraped before get them on the next run.
+// 1: rating and score. 2: support. 3: players. 4: name.
+const infoVersion = 4
+
 // LoadInfo reads g's saved info; a missing or broken file is empty info.
 func LoadInfo(dir string, g library.Game) Info {
 	var in Info
-	for _, n := range names(g) {
-		if b, err := os.ReadFile(filepath.Join(dir, n+".json")); err == nil {
+	for _, p := range append([]string{library.MediaFile(dir, g, "info"), filepath.Join(Folder(dir, g), "info")}, names(g)...) {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p) // an old flat name
+		}
+		if b, err := os.ReadFile(p + ".json"); err == nil {
 			json.Unmarshal(b, &in)
 			break
 		}
@@ -273,19 +298,19 @@ func LoadInfo(dir string, g library.Game) Info {
 	return in
 }
 
-func saveInfo(dir, id string, in Info) error {
+// saveInfo writes in to stem.json.
+func saveInfo(stem string, in Info) error {
 	b, err := json.MarshalIndent(in, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(stem), 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, id+".json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(stem+".json.tmp", b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, id+".json"))
+	return os.Rename(stem+".json.tmp", stem+".json")
 }
 
 // Need says what media a game is missing (or, from Supplies, what a provider can give).
@@ -308,69 +333,87 @@ func (n Need) or(m Need) Need {
 		Video: n.Video || m.Video, Info: n.Info || m.Info, Extras: n.Extras | m.Extras}
 }
 
-// Game fetches the media g needs into dir, trying providers in order, and returns what it got.
+// Game fetches the media g needs into media folder dir, each kind in its folder (see
+// library.MediaFile), trying providers in order, and returns what it got.
 func Game(ctx context.Context, g library.Game, need Need, providers []Provider, dir string) (got Need, err error) {
 	var errs []error
-	fail := func(p Provider, err error) { errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err)) }
-	info, key := LoadInfo(dir, g), library.ArtKey(g.Name)
+	var asked, failed Need // over all providers; a kind a provider failed on is not "checked": retried next run
+	fail := func(p Provider, a Need, err error) {
+		errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err))
+		failed = failed.or(a)
+	}
+	info := LoadInfo(dir, g)
+	file := func(kind string) string { return library.MediaFile(dir, g, kind) }
 	for _, p := range providers {
-		asked := need.and(p.Supplies())
-		if !asked.any() {
+		a := need.and(p.Supplies())
+		if !a.any() {
 			continue // nothing left this provider could add
 		}
 		r, err := p.Find(ctx, g)
 		if err != nil && !errors.Is(err, ErrNotFound) {
-			fail(p, err)
+			fail(p, a, err)
 			continue // maybe a quota or network error: ask again next run
 		}
-		fetch := func(want *bool, url, suffix string, dl func(context.Context, string, string) error, have *bool) {
+		asked = asked.or(a)
+		fetch := func(want *bool, url, kind string, dl func(context.Context, string, string) (string, error), have *bool) {
 			if !*want || url == "" {
 				return
 			}
-			if err := dl(ctx, url, filepath.Join(dir, key+suffix)); err != nil {
-				fail(p, err)
+			saved, err := dl(ctx, url, file(kind))
+			if err != nil {
+				fail(p, a, err)
 				return
 			}
+			dropOthers(saved)
 			*want, *have = false, true
 		}
-		fetch(&need.Cover, r.Cover, "", download, &got.Cover)
-		fetch(&need.Spine, r.Spine, "-spine", download, &got.Spine)
-		fetch(&need.Manual, r.Manual, "-manual", downloadFile, &got.Manual)
-		fetch(&need.Video, r.Video, "-video", downloadFile, &got.Video)
-		var done uint32 // extras asked for that are now settled: downloaded, or the provider has none
+		fetch(&need.Cover, r.Cover, "cover", download, &got.Cover)
+		fetch(&need.Spine, r.Spine, "spine", download, &got.Spine)
+		fetch(&need.Manual, r.Manual, "manual", downloadFile, &got.Manual)
+		fetch(&need.Video, r.Video, "video", downloadFile, &got.Video)
 		for i, e := range Extras {
 			bit := uint32(1) << i
-			if asked.Extras&bit == 0 {
-				continue
-			}
-			if url := r.Extras[e.Name]; url != "" {
-				if err := download(ctx, url, filepath.Join(dir, key+"-"+e.Name)); err != nil {
-					fail(p, err)
+			if url := r.Extras[e.Name]; a.Extras&bit != 0 && url != "" {
+				saved, err := download(ctx, url, file(e.Name))
+				if err != nil {
+					fail(p, a, err)
 					continue
 				}
+				dropOthers(saved)
 				got.Extras |= bit
 				need.Extras &^= bit
 			}
-			done |= bit
 		}
-		if asked.Info || asked.Manual || asked.Video || asked.Extras != 0 {
-			if r.Info != nil {
-				r.Info.Checked = info.Checked
-				info = *r.Info
-				got.Info, need.Info = true, false
-			}
-			// a failed download is not "checked": it is retried next run
-			info.Checked.Info = info.Checked.Info || asked.Info
-			info.Checked.Manual = info.Checked.Manual || asked.Manual && (r.Manual == "" || got.Manual)
-			info.Checked.Video = info.Checked.Video || asked.Video && (r.Video == "" || got.Video)
-			info.Checked.Extras |= done
-			if err := saveInfo(dir, key, info); err != nil {
-				fail(p, err)
-			}
+		if r.Info != nil && a.Info {
+			r.Info.Checked, r.Info.Version = info.Checked, info.Version
+			info = *r.Info
+			got.Info, need.Info = true, false
 		}
+	}
+	if !asked.any() {
+		return got, errors.Join(errs...)
+	}
+	// Checked: every provider able to was asked and none failed, so runs don't ask again for
+	// what nobody has (most games have no spine): Download all media again still does.
+	ok := Need{!failed.Cover, !failed.Spine, !failed.Manual, !failed.Video, !failed.Info, ^failed.Extras}
+	info.Checked = info.Checked.or(asked.and(ok))
+	if asked.Info && !failed.Info {
+		info.Version = infoVersion
+	}
+	if err := saveInfo(file("info"), info); err != nil {
+		errs = append(errs, err)
 	}
 	return got, errors.Join(errs...)
 }
 
-// parens matches a name's "(Windows/Spanish)" style variant brackets.
-var parens = regexp.MustCompile(`\s*[\(\[][^\)\]]*[\)\]]`)
+// dropOthers removes the files beside saved that hold the same kind of media under another
+// extension (cover.png when a new cover.jpg came), so lookups find the new one.
+func dropOthers(saved string) {
+	stem := strings.TrimSuffix(saved, filepath.Ext(saved))
+	exts := append(slices.Clone(imageExts), ".pdf", ".mp4", ".webm")
+	for _, e := range exts {
+		if p := stem + e; p != saved {
+			os.Remove(p) // usually not there
+		}
+	}
+}

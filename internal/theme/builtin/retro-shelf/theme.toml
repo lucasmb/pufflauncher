@@ -4,39 +4,47 @@
 name = "Retro Shelf"
 layout = "spines"
 font_size = 17
-
-[colors]
-background = "#1a120c"
-panel = "#2a1d14e6"
-text = "#f4e6cf"
-text_dim = "#b39a7c"
-accent = "#ffb347"
-wall_top = "#2b1f17"
-wall_bottom = "#120c08"
-plank = "#6b4527"
-plank_edge = "#a8743f"
+padding = 28
 
 [shelf]
-box_width = 150
-box_height = 212
-spine_width = 34
-gap = 3
-plank_height = 22
-lift = 16
+box_width = 160
+box_height = 226
+spine_width = 46   # wide enough to read
+gap = 12           # room between boxes
+plank_height = 30
+lift = 18
+row_gap = 34       # empty wall between shelves
 # plank = "plank.png"       # optional image, relative to this folder
 
-# [background]
-# image = "wall.png"        # optional picture behind everything, relative to this folder
-# fit = "tile"              # cover, contain, stretch, tile or center
+[background]
+game_art = []               # no fan art behind the shelves; ["fanart", "screenshot"] shows the selected game's
 # dim = 0.3                 # darken it so text stays readable
+# image = "wall.png"        # optional picture behind the shelves, relative to this folder
+# fit = "tile"              # cover, contain, stretch, tile or center
+
+# The selected box: F4 / X turns it over to show its back; starting a game opens the case
+# and slides its CD, floppy or cartridge into a drive.
+[box]
+gloss = 0.6              # light on glossy box spines and fronts
+flip = true
+zoom = 1.06       # 1 = no growing
+launch = "open"   # open, zoom, pixel or none
+launch_time = 1.6 # seconds
+media = "auto"    # auto (per game), cd, floppy or cartridge
 
 [effects]
-vignette = 0.55
+vignette = 0.4
 scanlines = 0.0
+glow = 0.6         # a lamp over the shelves
 
 # The info pane for the selected game. Sections are stacked in the order listed;
 # leave one out to hide it. A pane wider than tall puts the art left of the text.
 [pane]
-position = "right"   # right, left, bottom or none
-size = 340           # width for right/left, height for bottom
-sections = ["art", "title", "details", "media", "description"]
+position = "right"                                             # right, left, bottom or none
+size = 0.45                                                    # 45% of the window (or pixels: 400)
+sections = ["system", "art", "title", "details", "media", "description"]
+# fill = true               # full window height, flush with its edge (false: a floating card with
+# radius = 16               # corner rounding,
+# border = 0                # an outline width and border_color)
+# shadow = 0.6              # soft shadow (0 = none), or image = "pane.png" in place of the panel colour
+# [pane.art]                # the picture and video frame: height, fit, radius, border, background

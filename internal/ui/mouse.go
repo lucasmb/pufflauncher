@@ -5,12 +5,11 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/inpututil"
 )
 
 // press is a left-button press on the main view; in the carousel, dragging it spins the ring.
 type press struct {
-	x     int
+	x, y  int
 	t0    float64 // carTarget when the press started
 	moved bool    // dragged past the threshold: not a click any more
 }
@@ -20,27 +19,37 @@ type press struct {
 // carousel, and the right button opens settings. Caller holds a.mu.
 func (a *app) updateMouse() {
 	n := len(a.shown)
-	if x, y := a.wheelSteps(); n > 0 && (x != 0 || y != 0) {
+	if touch.pinch != 0 || touch.pinchEnd { // spreading two fingers zooms in, saved when they lift
+		a.zoomBy(touch.pinch/a.px(300), touch.pinchEnd)
+	}
+	if x, y := a.wheelSteps(); y != 0 && a.paneMax > 0 && a.inPane(cursorPos()) { // over the pane, or a drag from it: its text
+		a.scrollPane(y)
+	} else if y != 0 && ebiten.IsKeyPressed(ebiten.KeyControl) { // Ctrl+wheel zooms
+		a.zoomBy(-float64(y)*0.1, true)
+	} else if n > 0 && (x != 0 || y != 0) {
 		if a.carousel() {
 			a.spin(x + y)
 		} else {
 			for range abs(y) {
-				a.sel = move(a.sel, n, a.cols, 0, sign(y))
+				a.sel = a.moveSel(0, sign(y))
 			}
 			for range abs(x) {
-				a.sel = move(a.sel, n, a.cols, sign(x), 0)
+				a.sel = a.moveSel(sign(x), 0)
 			}
 			a.ensureVisible()
 		}
 	}
-	cx, cy := ebiten.CursorPosition()
+	if a.cursorMoved() {
+		a.hoverAt = time.Now()
+	}
+	cx, cy := cursorPos()
 	switch {
-	case inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft):
-		a.press = &press{x: cx, t0: a.carTarget}
+	case leftJustPressed():
+		a.press = &press{x: cx, y: cy, t0: a.carTarget}
 		if !a.carousel() {
 			a.click(cx, cy)
 		}
-	case a.press != nil && inpututil.IsMouseButtonJustReleased(ebiten.MouseButtonLeft):
+	case a.press != nil && leftJustReleased():
 		if a.carousel() {
 			if a.press.moved {
 				a.carTarget = math.Round(a.carTarget) // settle on the nearest box
@@ -51,6 +60,9 @@ func (a *app) updateMouse() {
 		a.press = nil
 	case a.press != nil && a.carousel() && n > 0 && a.carSlot > 0:
 		dx := float64(cx - a.press.x)
+		if a.th.Ring.Orientation != "horizontal" { // vertical drum or spin wheel: drag up and down
+			dx = float64(cy - a.press.y)
+		}
 		if a.press.moved || math.Abs(dx) > a.px(8) {
 			a.press.moved = true
 			a.carTarget = a.press.t0 - dx/a.carSlot // the ring follows the pointer
@@ -58,7 +70,7 @@ func (a *app) updateMouse() {
 			a.sel = mod(int(math.Round(a.carTarget)), n)
 		}
 	}
-	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight) {
+	if rightJustPressed() {
 		a.openMenu()
 	}
 }
@@ -71,6 +83,18 @@ func (a *app) click(x, y int) {
 		return
 	}
 	i := r.i
+	if a.th.Pane.Drawer && !isFolder(a.gameAt(a.shown[i])) { // a click opens the drawer on the game; one more on it plays it
+		if i == a.sel && a.drawer {
+			a.launch()
+		}
+		a.drawer = true
+		if a.carousel() {
+			a.spin(r.k)
+		} else {
+			a.sel = i
+		}
+		return
+	}
 	if i == a.lastIdx && time.Since(a.lastClk) < 400*time.Millisecond {
 		a.launch()
 	}
@@ -90,3 +114,15 @@ func sign(v int) int {
 }
 
 func abs(v int) int { return v * sign(v) }
+
+// zoomBy changes the library zoom by d (of 0..1), saving the settings if save is set.
+func (a *app) zoomBy(d float64, save bool) {
+	a.cfg.Zoom = min(max(a.zoom()+d, 0), 1)
+	a.status = trf("Zoom %.0f%%", a.cfg.Zoom*100)
+	if !save {
+		return
+	}
+	if err := a.cfg.Save(); err != nil {
+		a.status = trf("Could not save settings: %s", err)
+	}
+}

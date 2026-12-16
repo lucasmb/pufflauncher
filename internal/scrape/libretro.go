@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/url"
@@ -40,11 +41,14 @@ func (l *Libretro) Name() string   { return "libretro" }
 func (l *Libretro) Supplies() Need { return Need{Cover: true} }
 
 func (l *Libretro) Find(ctx context.Context, g library.Game) (Result, error) {
+	if g.Sys() != library.ScummVM {
+		return Result{}, ErrNotFound // shortcut: only the ScummVM thumbnail set is wired in; add the DOS/SNES repos if ScreenScraper isn't enough
+	}
 	l.once.Do(func() { l.err = l.load(ctx) })
 	if l.err != nil {
 		return Result{}, l.err
 	}
-	best := bestMatch(g.Name, l.names)
+	best := cmp.Or(bestMatch(library.Query(g), l.names), bestMatch(g.Name, l.names))
 	if best == "" {
 		return Result{}, ErrNotFound
 	}
@@ -120,7 +124,7 @@ func cutArticle(s string) (base, art string, ok bool) {
 // variantWords are the words inside a name's brackets, e.g. "windows", "spanish".
 func variantWords(s string) map[string]bool {
 	w := map[string]bool{}
-	for _, m := range parens.FindAllString(strings.ToLower(s), -1) {
+	for _, m := range library.Variant.FindAllString(strings.ToLower(s), -1) {
 		for _, f := range nonWord.Split(m, -1) {
 			if f != "" {
 				w[f] = true

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/CalebQ42/squashfs"
@@ -20,12 +21,7 @@ var Exts = []string{".sqsh", ".squashfs", ".zip"}
 // Is reports whether name has a supported archive extension.
 func Is(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
-	for _, e := range Exts {
-		if ext == e {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(Exts, ext)
 }
 
 // IsSquash reports whether name is a squashfs image (mountable on Linux).
@@ -82,9 +78,10 @@ func Extract(fsys fs.FS, dst string, progress func(name string)) error {
 	})
 }
 
-// safeJoin rejects entries that would escape dst (zip-slip).
+// safeJoin rejects entries that would escape dst (zip-slip). IsLocal also catches `..\` on
+// Windows, where a backslash in a squashfs name is a separator, and names like "C:" or "NUL".
 func safeJoin(dst, name string) (string, error) {
-	if !fs.ValidPath(name) {
+	if !fs.ValidPath(name) || !filepath.IsLocal(filepath.FromSlash(name)) {
 		return "", fmt.Errorf("unsafe path in archive: %q", name)
 	}
 	return filepath.Join(dst, filepath.FromSlash(name)), nil

@@ -1,10 +1,13 @@
 name: Release
 
-# Every push to main (a merge) builds and tests on all OSes, then tags the next version and publishes a release.
+# Every push to main (a merge) builds and tests on Linux and macOS, then tags the next version and publishes a release.
 # The bump comes from the commits since the last tag; see tools/bump.
+# Pushing a vX.Y.Z tag by hand releases that commit as that version (bump sees HEAD tagged and keeps the tag).
+# The tag that gh release create makes uses GITHUB_TOKEN, which doesn't start workflows, so no loop.
 on:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: write

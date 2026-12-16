@@ -1,13 +1,18 @@
-// Command pufflauncher is a ScummVM frontend:
+// Command pufflauncher is a frontend for ScummVM, DOSBox and RetroArch (SNES):
 //
 //	pufflauncher                open the game browser window
+//	(game folders hold scummvm/, dos/ and snes/ subfolders, one per system)
 //	pufflauncher add <dir>...   add game folders and rescan
 //	pufflauncher scan           rescan game folders and scummvm targets
 //	pufflauncher list           list games
-//	pufflauncher scrape [provider]  download missing box art, manuals, videos and info
+//	pufflauncher scrape [-system NAME] [provider]  download missing box art, manuals, videos and info
 //	pufflauncher pack <src>...  convert game folders/archives to .sqsh images
+//	pufflauncher migrate-media [-n] [DIR]  move media of older versions into <system>/<kind>/ folders (docs/MEDIA.md)
+//	pufflauncher import-esde [-n] [-link|-copy] <ES-DE dir>  take ES-DE's game info (and media) into the media folder
 //	pufflauncher run [-extract] <id>
 //	pufflauncher version      print the version
+//	pufflauncher -dev localhost:6060  developer mode: debug log on stderr too, a frame, CPU
+//	                            and memory overlay, and pprof at http://localhost:6060/debug/pprof/
 //
 // Settings live in config.toml in the config dir (see `pufflauncher -h`).
 package main
@@ -17,14 +22,18 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	_ "net/http/pprof" // served only with -dev
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/lucasmb/pufflauncher/internal/config"
 	"github.com/lucasmb/pufflauncher/internal/library"
+	"github.com/lucasmb/pufflauncher/internal/mount"
 	"github.com/lucasmb/pufflauncher/internal/pack"
 	"github.com/lucasmb/pufflauncher/internal/scrape"
 	"github.com/lucasmb/pufflauncher/internal/scummvm"
@@ -53,21 +62,29 @@ func run(args []string) error {
 	fl := flag.NewFlagSet("pufflauncher", flag.ExitOnError)
 	binFlag := fl.String("scummvm", "", "path to the scummvm binary (overrides config.toml)")
 	extract := fl.Bool("extract", false, "run: extract archives instead of mounting them")
+	dev := fl.String("dev", "", "developer mode: debug log also on stderr, a frame/CPU/memory overlay and pprof on this address (localhost:6060)")
 	fl.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [add <dir>... | scan | list | scrape [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | version]")
+		fmt.Fprintln(os.Stderr, "usage: pufflauncher [-scummvm PATH] [-dev localhost:6060] [add <dir>... | scan | list | scrape [-system NAME] [provider] | run [-extract] <id> | pack [-comp zstd|xz|gzip] [-o DIR] [-f] <folder|archive>... | migrate-media [-n] [DIR] | import-esde [-n] [-link|-copy] <ES-DE dir> | version]")
 		fmt.Fprintln(os.Stderr, "config:", conf)
 	}
 	fl.Parse(args)
-	if f, err := openLog(cache); err != nil {
+	var mirror io.Writer
+	if *dev != "" {
+		os.Setenv("PUFFLAUNCHER_LOG", "debug")
+		mirror, ui.DevHUD = os.Stderr, true
+		go func() { slog.Error("pprof", "err", http.ListenAndServe(*dev, nil)) }()
+	}
+	if f, err := library.OpenLog(cache, mirror); err != nil {
 		fmt.Fprintln(os.Stderr, "pufflauncher: no log file:", err) // keep going, logging to stderr
 	} else {
 		defer f.Close()
 	}
 	slog.Info("start", "args", args, "config", conf, "cache", cache)
+	mount.Cleanup() // mounts left by a run that was killed mid-game
 
 	cfg, existed, err := config.Load(conf)
 	if err != nil {
-		return fmt.Errorf("%s: %w", cfg.Path(), err)
+		return fmt.Errorf("%s: %w", filepath.Join(conf, "config.toml"), err) // cfg is nil here
 	}
 	lib, err := library.Load(conf, cache)
 	if err != nil {
@@ -86,6 +103,7 @@ func run(args []string) error {
 		}
 	}
 	if fl.NArg() == 0 {
+		ui.Version = version
 		return ui.Run(lib, cfg, *binFlag)
 	}
 	findBin := func() (string, error) { return scummvm.Find(cmp.Or(*binFlag, cfg.ScummVM)) }
@@ -105,19 +123,35 @@ func run(args []string) error {
 		fallthrough
 	case "scan":
 		bin, err := findBin()
-		if err != nil {
-			return err
+		if err != nil { // DOS and SNES games scan without it
+			fmt.Fprintln(os.Stderr, "warning:", err, "(skipping ScummVM detection)")
 		}
-		if err := lib.Scan(bin, cfg.GameDirs); err != nil {
+		lib.OnScan = func(p string) { slog.Debug("scan", "path", p) }
+		skipped, err := lib.Scan(bin, cfg.GameDirs)
+		if err != nil {
 			slog.Error("scan failed", "err", err)
 			return err
+		}
+		for _, d := range skipped {
+			fmt.Fprintf(os.Stderr, "warning: %s has no scummvm/, dos/ or snes/ folder; put its games in one\n", d)
 		}
 		slog.Info("scan", "games", len(lib.Games), "dirs", cfg.GameDirs)
 		fmt.Printf("%d games\n", len(lib.Games))
 		return lib.Save()
 	case "scrape":
-		if len(rest) > 0 { // `scrape <provider>` uses just that one this time
-			cfg.Scrapers.Use = rest[0]
+		sf := flag.NewFlagSet("scrape", flag.ExitOnError)
+		sys := sf.String("system", "", "only games of this system (its folder name: scummvm, snes, psx…)")
+		force := sf.Bool("force", false, "download everything again, replacing what was downloaded before")
+		one := sf.String("game", "", "only this game (its id, see `list`)")
+		sf.Parse(rest)
+		if sf.NArg() > 0 { // `scrape <provider>` uses just that one this time
+			cfg.Scrapers.Use = sf.Arg(0)
+		}
+		games := lib.Games
+		if *sys != "" || *one != "" {
+			games = slices.DeleteFunc(slices.Clone(lib.Games), func(g library.Game) bool {
+				return *sys != "" && g.Sys() != *sys || *one != "" && g.ID != *one
+			})
 		}
 		providers := scrape.Providers(cfg.Scrapers, cache)
 		if len(providers) == 0 {
@@ -126,7 +160,18 @@ func run(args []string) error {
 			}
 			return fmt.Errorf("can't scrape with %s: %s", cfg.Scrapers.Use, scrape.NotReady(cfg.Scrapers, cfg.Scrapers.Use))
 		}
-		found := scrape.Missing(context.Background(), lib.Games, cfg.AssetDirs, cache, providers, scrape.Want(cfg.Scrapers),
+		var systems []string
+		for _, g := range games {
+			if !slices.Contains(systems, g.Sys()) {
+				systems = append(systems, g.Sys())
+			}
+		}
+		if n, err := scrape.SystemLogos(context.Background(), providers, systems, scrape.Dir(cfg, cache)); err != nil {
+			fmt.Println("system logos:", err)
+		} else if n > 0 {
+			fmt.Printf("downloaded %d system logos\n", n)
+		}
+		found := scrape.Missing(context.Background(), games, cfg.AssetDirs, scrape.Dir(cfg, cache), providers, scrape.Want(cfg.Scrapers), *force, nil,
 			func(done, total int, g library.Game, err error) {
 				fmt.Printf("[%d/%d] %s", done, total, g.Name)
 				if err != nil {
@@ -134,13 +179,47 @@ func run(args []string) error {
 				}
 				fmt.Println()
 			})
-		fmt.Printf("found media for %d games, saved in %s\n", found, scrape.Dir(cache))
+		fmt.Printf("found media for %d games, saved in %s\n", found, scrape.Dir(cfg, cache))
 		return nil
+	case "migrate-media", "tidy-media": // tidy-media: its old name
+		tf := flag.NewFlagSet("migrate-media", flag.ExitOnError)
+		dry := tf.Bool("n", false, "only say what would move")
+		tf.Parse(rest)
+		dir := cmp.Or(tf.Arg(0), scrape.Dir(cfg, cache))
+		r, err := scrape.Migrate(dir, lib.Games, *dry)
+		verb := "moved"
+		if *dry {
+			verb = "would move"
+		}
+		fmt.Printf("%s: %s %d files into <system>/<kind>/ folders, plus %d more for other versions (%d MB copied; hard links take none); %d left: already there\n",
+			dir, verb, r.Moved, r.Shared, r.Bytes>>20, r.Kept)
+		return err
+	case "import-esde":
+		ef := flag.NewFlagSet("import-esde", flag.ExitOnError)
+		dry := ef.Bool("n", false, "only say what would be done")
+		link := ef.Bool("link", false, "also bring ES-DE's media as symbolic links (Linux, macOS)")
+		cp := ef.Bool("copy", false, "also bring ES-DE's media as hard links where possible, else copies")
+		ef.Parse(rest)
+		if ef.NArg() != 1 || *link && *cp {
+			return fmt.Errorf("usage: pufflauncher import-esde [-n] [-link|-copy] <ES-DE folder, e.g. ~/ES-DE>")
+		}
+		mode := map[bool]string{true: "link"}[*link] + map[bool]string{true: "copy"}[*cp]
+		dir := scrape.Dir(cfg, cache)
+		r, err := scrape.ImportESDE(ef.Arg(0), dir, lib.Games, mode, *dry)
+		fmt.Printf("%s: info for %d games, %d media files (%s), %d left: already there\n", dir, r.Info, r.Media, cmp.Or(mode, "none asked"), r.Kept)
+		return err
 	case "pack":
 		return packCmd(rest)
 	case "list":
 		for _, g := range lib.Games {
-			fmt.Printf("%-32s %-8s %s\n", g.ID, g.Source, g.Name)
+			name := g.Name
+			if g.Group != "" {
+				name = g.Group + "/" + name
+			}
+			if g.Missing {
+				name += "  (missing: not found by the last scan)"
+			}
+			fmt.Printf("%-32s %-8s %-8s %s\n", g.ID, g.Sys(), g.Source, name)
 		}
 		return nil
 	case "run":
@@ -151,19 +230,32 @@ func run(args []string) error {
 		if rf.NArg() != 1 {
 			return fmt.Errorf("run needs one game id (see `pufflauncher list`)")
 		}
-		bin, err := findBin()
-		if err != nil {
-			return err
-		}
 		g := lib.Find(rf.Arg(0))
 		if g == nil {
 			return fmt.Errorf("unknown game %q", rf.Arg(0))
 		}
-		err = lib.Run(bin, g, library.LaunchOpts{
-			ForceExtract: *extract,
-			Extra:        launchArgs(cfg),
-			Progress:     func(n string) { fmt.Fprintln(os.Stderr, "extract:", n) },
-		})
+		var o library.LaunchOpts
+		if g.Source != library.FromCustom { // a custom game runs its own command
+			if o, err = library.Opts(cfg, g.Sys(), g.ID); err != nil {
+				return err
+			}
+		}
+		o.ForceExtract, o.Extra = *extract, launchArgs(cfg)
+		o.Progress = func(n string) { fmt.Fprintln(os.Stderr, "extract:", n) }
+		bin, err := findBin()
+		if err != nil && g.Sys() == library.ScummVM && o.Core == "" && g.Source != library.FromCustom { // RetroArch needs scummvm only to detect games in archives
+			return err
+		}
+		g.LastPlayed = time.Now().Unix()
+		err = lib.Run(bin, g, o)
+		played := *g
+		// The window or a scan may have saved the library while the game ran: save onto theirs.
+		if _, rerr := lib.Reload(); rerr != nil {
+			slog.Warn("reload library", "err", rerr)
+		}
+		if p := lib.Find(played.ID); p != nil {
+			p.LastPlayed, p.GameID, p.Name = played.LastPlayed, played.GameID, played.Name
+		}
 		if serr := lib.Save(); serr != nil && err == nil {
 			err = serr // keep the detected gameId/name
 		}
@@ -172,28 +264,6 @@ func run(args []string) error {
 	fl.Usage()
 	os.Exit(2)
 	return nil
-}
-
-// openLog sends slog output to <cache>/pufflauncher.log. The previous log is kept as
-// pufflauncher.log.1 once it passes 5 MB. PUFFLAUNCHER_LOG=debug logs more detail.
-func openLog(cache string) (*os.File, error) {
-	if err := os.MkdirAll(cache, 0o755); err != nil {
-		return nil, err
-	}
-	p := filepath.Join(cache, "pufflauncher.log")
-	if st, err := os.Stat(p); err == nil && st.Size() > 5<<20 {
-		os.Rename(p, p+".1")
-	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	level := slog.LevelInfo
-	if strings.EqualFold(os.Getenv("PUFFLAUNCHER_LOG"), "debug") {
-		level = slog.LevelDebug
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: level})))
-	return f, nil
 }
 
 // packCmd converts each source to a .sqsh image and reports the space saved.

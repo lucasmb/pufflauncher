@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +48,42 @@ func TestNormOrder(t *testing.T) {
 	c, _, _ := Load(t.TempDir())
 	if !c.Scrapers.Spines || !reflect.DeepEqual(c.Scrapers.Order, ProviderNames) {
 		t.Fatalf("defaults: %+v", c.Scrapers)
+	}
+}
+
+func TestMigrateEmulators(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "config.toml"), []byte(`retroarch = "/apps/RetroArch.AppImage"
+theme = "carousel"
+runner = "retroarch"
+retroarch_core = ""
+snes_core = "/cores/bsnes_libretro.so"
+dosbox = "/usr/bin/dosbox-x"
+[system_themes]
+psx = "carousel"
+`), 0o600)
+	c, _, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"scummvm": "scummvm", "snes": "/cores/bsnes_libretro.so"}
+	if !reflect.DeepEqual(c.Emulators, want) || c.Programs["dos"] != "/usr/bin/dosbox-x" || c.RetroArch != "/apps/RetroArch.AppImage" {
+		t.Fatalf("migrated %+v %+v", c.Emulators, c.Programs)
+	}
+	if c.Theme != "pufftheme" || c.SystemThemes["psx"] != "pufftheme" {
+		t.Fatalf("carousel theme not renamed: %q %v", c.Theme, c.SystemThemes)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+	for _, old := range []string{"runner", "snes_core", "retroarch_core", "dosbox ="} {
+		if strings.Contains(string(b), old) {
+			t.Errorf("old key %q written back:\n%s", old, b)
+		}
+	}
+	c2, _, _ := Load(dir)
+	if !reflect.DeepEqual(c2.Emulators, want) || c2.Programs["dos"] != "/usr/bin/dosbox-x" {
+		t.Fatalf("lost on reload: %+v %+v", c2.Emulators, c2.Programs)
 	}
 }

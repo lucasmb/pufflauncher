@@ -26,9 +26,6 @@ jobs:
           - os: ubuntu-latest
             targets: linux/amd64
             need: mksquashfs pkg-config
-          - os: windows-latest
-            targets: windows/amd64
-            need: "" # no mksquashfs on Windows: the sqsh tests skip, zip tests still run
           - os: macos-latest
             targets: darwin/arm64 darwin/amd64
             need: mksquashfs
@@ -75,14 +72,16 @@ jobs:
           v=${VERSION:-$(git describe --tags --always --dirty)}
           pkg=github.com/lucasmb/pufflauncher/internal/scrape
           ldf="-s -w -X main.version=$v"
-          [ -n "$SS_DEVID" ] && ldf="$ldf -X $pkg.devID=$SS_DEVID -X $pkg.devPassword=$SS_DEVPASSWORD"
+          if [ -n "$SS_DEVID" ]; then
+            ldf="$ldf -X $pkg.devID=$(go run ./tools/ldval "$SS_DEVID") -X $pkg.devPassword=$(go run ./tools/ldval "$SS_DEVPASSWORD")"
+          fi
           for t in ${{ matrix.targets }}; do
             os=${t%/*} arch=${t#*/}
             name=pufflauncher-${os/darwin/macos}-$arch
-            [ "$os" = windows ] && name=$name.exe
-            cgo=0; [ "$os" = linux ] && cgo=1 # Linux needs cgo for GL/X11; Windows and macOS don't
+            cgo=0; [ "$os" = linux ] && cgo=1 # Linux needs cgo for GL/X11; macOS doesn't
             CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldf" -o "dist/$name" ./cmd/pufflauncher
           done
+          cp LICENSE THIRD_PARTY_NOTICES.txt dist/ # GPL and the bundled modules' licenses go with the binaries
           ls -l dist
       - name: Smoke test (native binary starts and reports its version)
         run: ./dist/pufflauncher-*-$(go env GOARCH)$(go env GOEXE) version

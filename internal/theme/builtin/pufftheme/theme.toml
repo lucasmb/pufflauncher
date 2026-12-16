@@ -1,0 +1,139 @@
+# Pufftheme: an endless ring of boxes in perspective over a mirror floor, the selected game's
+# fan art behind it. ←/→ (or the wheel) turn it, and it wraps around, so the last game sits
+# next to the first. With 3D box art turned on in settings (Scrapers → "3D box"), the ring shows
+# ScreenScraper's rendered 3D boxes; games without one show their flat cover, turned with the ring.
+# Under the ring, the selected game's logo (Scrapers → "Logo"; its name until one is downloaded).
+# The systems page turns the same ring of system logos (built in; Download missing media fetches others;
+# a system without one shows its controller), with a short history underneath.
+#
+# Folder layout (every path below is relative to this folder):
+#   fonts/                 Google Sans Flex (SIL OFL 1.1, see fonts/OFL.txt)
+#   backgrounds/           the window background, behind games without fan art
+name = "Pufftheme"
+layout = "carousel"
+font = "fonts/GoogleSansFlex.ttf"
+font_size = 17
+small_size = 13
+caption_size = 24
+caption = "logo"
+padding = 28
+
+# Behind the ring: the selected game's fan art (or screenshot), cross-fading as you turn it,
+# over the theme's own picture. Turn on "Fan art" / "Screenshot" in settings (What to download).
+[background]
+image = "backgrounds/ambient.jpg"
+fit = "cover"
+game_art = ["fanart", "screenshot"]
+dim = 0.72
+
+[effects]
+vignette = 0.55
+
+# ---- systems page ----------------------------------------------------------
+[systems]
+layout = "carousel"      # the library's ring: [carousel] spacing and reflection
+show = ["image", "label", "maker", "year", "count", "description"]
+image = "controllers/{system}.png"   # the built-in controller pictures
+logo = true              # the system's logo (built in, or downloaded), else its controller
+item_width = 440         # each logo fits this box
+item_height = 260
+gap = 10
+cards = false
+
+# ---- library ---------------------------------------------------------------
+[shelf]
+box_width = 170   # flat covers are drawn at this size; 3D boxes keep their own shape inside box_height × box_height (landscape ones are box_height wide)
+box_height = 240
+
+[carousel]
+spacing = 22        # degrees between boxes: smaller packs more of them on the ring
+radius = 600        # bigger is a flatter, wider ring
+reflection = 0.3    # 0 turns the mirror floor off
+art = "box3d"       # box3d, cover, logo or marquee
+boxes = "solid"     # solid: covers are 3D boxes with the spine on the side; flat: cards
+
+# ---- item (the info pane; F1 / R2 opens it full screen) ---------------------
+[pane]
+position = "right"   # video, mix image or cover on top, then the info
+size = 0.33          # a third of the window
+sections = ["system", "art", "title", "details", "media", "description"]
+system_logo = true   # the system's logo (built in, or downloaded), else its controller
+
+# ---- window shapes ---------------------------------------------------------
+[aspect."4:3".systems]
+item_width = 300
+item_height = 180
+
+[aspect."4:3".pane]
+position = "bottom"
+size = 200
+sections = ["title", "details", "description"]
+
+[aspect."1:1".systems]
+layout = "grid"
+item_width = 220
+item_height = 260
+gap = 20
+cards = true
+show = ["image", "label", "count"]
+
+[aspect."1:1".pane]
+position = "none"
+
+# ---- system histories (shown under the strip) ------------------------------
+[systems.info.scummvm]
+description = "The classic point-and-click adventures of LucasArts, Sierra and friends, played on today's machines."
+
+[systems.info.dos]
+description = "The PC before Windows took over: adventures, shareware and sound cards configured by hand."
+
+[systems.info.nes]
+description = "Nintendo's 8-bit console brought home gaming back after the 1983 crash, with Mario, Zelda and Metroid."
+
+[systems.info.mastersystem]
+description = "Sega's 8-bit answer to the NES. Second in America and Japan, but a long-lived hit in Europe and Brazil."
+
+[systems.info.pcengine]
+description = "NEC and Hudson's tiny console with a 16-bit graphics chip, and the first to add a CD-ROM drive."
+
+[systems.info.gb]
+description = "A green screen, four AA batteries and Tetris in the box: the handheld that took games everywhere."
+
+[systems.info.megadrive]
+description = "Sega's 16-bit console, fast and loud: Sonic, Streets of Rage and a library of arcade conversions."
+
+[systems.info.genesis]
+description = "The Mega Drive's American name, and the machine behind 'Genesis does what Nintendon't'."
+
+[systems.info.snes]
+description = "Nintendo's 16-bit console, with Mode 7 scaling, rich sound and many of the era's best RPGs."
+
+[systems.info.gamegear]
+description = "Sega's colour, backlit handheld: a Master System in your hands, if you brought six batteries."
+
+[systems.info.segacd]
+description = "A CD-ROM add-on for the Mega Drive / Genesis: full-motion video, CD audio and bigger worlds."
+
+[systems.info.sega32x]
+description = "A mushroom-shaped add-on that gave the Genesis 32-bit power, months before the Saturn arrived."
+
+[systems.info.saturn]
+description = "Sega's twin-CPU 32-bit console, a 2D powerhouse loved for its arcade ports and shooters."
+
+[systems.info.psx]
+description = "Sony's first console made CDs and 3D the norm, and took games beyond a young audience."
+
+[systems.info.n64]
+description = "Nintendo's 64-bit cartridge console, with an analog stick and four controller ports built in."
+
+[systems.info.gbc]
+description = "The Game Boy in colour, and still able to play the whole original library."
+
+[systems.info.dreamcast]
+description = "Sega's last console: online play out of the box, a memory card with a screen, and cult classics."
+
+[systems.info.gba]
+description = "A 32-bit handheld with a wide screen, often called a Super Nintendo in your pocket."
+
+[systems.info.gc]
+description = "Nintendo's compact disc-based cube, with a handle and a much-loved controller."

@@ -1,0 +1,8 @@
+# List: one game per row with a small cover, the name and where it is from.
+# Zoom (Settings → Appearance → Library zoom, or Ctrl+wheel) makes the text bigger.
+name = "List"
+layout = "list"
+font_size = 18
+
+[background]
+game_art = []      # no fan art behind the games
