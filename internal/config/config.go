@@ -45,7 +45,10 @@ type Config struct {
 	Fullscreen     bool              `toml:"fullscreen"`          // start the app fullscreen
 	PlayFullscreen bool              `toml:"play_fullscreen"`     // run ScummVM fullscreen and keep the app fullscreen around it
 	NoLaunchAnim   bool              `toml:"no_launch_animation"` // start games at once, without the theme's box animation
-	Mute           bool              `toml:"mute"`                // no UI sounds or video sound; also keeps the audio device closed
+	// Resume is what starting a game with a save state (or ScummVM save) to continue from does:
+	// "" or "ask" asks, "always" continues from it, "off" starts the game as usual. Desktop only.
+	Resume string `toml:"resume"`
+	Mute   bool   `toml:"mute"` // no UI sounds or video sound; also keeps the audio device closed
 	// Controls rebinds actions ("info", "flip"…) to key names ("F1") and "Pad <button>" ("Pad R2");
 	// actions left out keep their defaults.
 	Controls map[string][]string `toml:"controls"`

@@ -82,6 +82,9 @@ jobs:
             CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldf" -o "dist/$name" ./cmd/pufflauncher
           done
           cp LICENSE THIRD_PARTY_NOTICES.txt dist/ # GPL and the bundled modules' licenses go with the binaries
+          if [ "$RUNNER_OS" = Linux ]; then
+            make appimage VERSION="$v" # the same build, with the app icons and a menu entry
+          fi
           ls -l dist
       - name: Smoke test (native binary starts and reports its version)
         run: ./dist/pufflauncher-*-$(go env GOARCH)$(go env GOEXE) version

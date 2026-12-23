@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -70,5 +71,17 @@ func TestFindProgramAppImage(t *testing.T) {
 	os.WriteFile(filepath.Join(home, "Applications", "RetroArch-x86_64.AppImage"), nil, 0o644) // not runnable yet
 	if got := FindProgram("retroarch", "ares"); got != "" {
 		t.Fatalf("matched %q", got)
+	}
+}
+
+func TestParseSaveDirs(t *testing.T) {
+	for cfg, want := range map[string][]string{
+		"savefile_directory = \"~/s\"\nsort_savefiles_enable = \"true\"\nsavestate_directory = \"/x/states\"\n": {"/h/s", "/x/states"},
+		"savefile_directory = \"default\"\n":                                      {"/c/saves", "/c/states"},
+		"savefile_directory = \":\\saves\"\nsavestate_directory = \":\\saves\"\n": {"/c/saves"},
+	} {
+		if got := parseSaveDirs(cfg, "/c", "/h"); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", cfg, got, want)
+		}
 	}
 }

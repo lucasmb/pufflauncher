@@ -84,6 +84,9 @@ func drawFolder(dst *ebiten.Image, x, y, w, h float64, c theme.Color) {
 	fillRound(dst, x+r, y+h*folderFront, w*0.96-2*r, h*0.035, h*0.0175, light)
 }
 
+// heartColor is a favorite's heart.
+var heartColor = theme.Color{R: 0xe8, G: 0x3b, B: 0x5a, A: 0xff}
+
 // drawHeart draws a heart filling the s × s square at (x, y): two lobes and a point.
 func drawHeart(dst *ebiten.Image, x, y, s float64, c theme.Color) {
 	var p vector.Path

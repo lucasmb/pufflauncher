@@ -31,7 +31,7 @@ var keyIcons = map[ebiten.Key]rune{
 const padLR, padUD, padAll, keyArrows = "↢", "↣", "⇎", "␤"
 
 var isIcon = func() string {
-	s := string(padIcons) + padLR + padUD + padAll + keyArrows
+	s := string(padIcons) + padLR + padUD + padAll + keyArrows + "♥" // a favorite's heart: theme fonts may lack it
 	for _, r := range keyIcons {
 		s += string(r)
 	}
@@ -81,6 +81,21 @@ func measure(s string, f text.Face) (w, h float64) {
 		w, _ = text.Measure(s, iconFace(g), 0)
 	}
 	return w, h
+}
+
+// drawIcon draws PromptFont's picture r in c, filling an s × s square centred on (cx, cy) as far as its shape lets it.
+func drawIcon(dst *ebiten.Image, r rune, cx, cy, s float64, c interface{ RGBA() (r, g, b, a uint32) }) {
+	for _, g := range text.AppendGlyphs(nil, string(r), &text.GoTextFace{Source: promptSrc(), Size: s}, nil) {
+		if g.Image == nil {
+			continue
+		}
+		w, h := fitIn(g.Image, s, s)
+		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		op.GeoM.Scale(w/float64(g.Image.Bounds().Dx()), h/float64(g.Image.Bounds().Dy()))
+		op.GeoM.Translate(cx-w/2, cy-h/2)
+		op.ColorScale.ScaleWithColor(c)
+		dst.DrawImage(g.Image, op)
+	}
 }
 
 func (a *app) drawText(dst *ebiten.Image, s string, f *text.GoTextFace, x, y float64, c interface{ RGBA() (r, g, b, a uint32) }) {

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -294,6 +295,9 @@ func LoadInfo(dir string, g library.Game) Info {
 			json.Unmarshal(b, &in)
 			break
 		}
+	}
+	for _, f := range []*string{&in.Name, &in.Description, &in.Developer, &in.Publisher, &in.Genre} {
+		*f = html.UnescapeString(*f) // ScreenScraper's text comes with entities ("&quot;")
 	}
 	return in
 }

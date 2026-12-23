@@ -456,6 +456,7 @@ func (a *app) resetArt() {
 	a.artBytes = 0
 	a.bgCur, a.bgPrev = nil, nil
 	a.infos = map[string]*gameInfo{}
+	a.saveFiles = sync.OnceValue(library.SaveFiles)
 	a.artGen++
 }
 

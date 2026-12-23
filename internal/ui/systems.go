@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"image"
 	"io/fs"
 	"math"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
 
 	"github.com/lucasmb/pufflauncher/internal/art"
@@ -24,7 +26,7 @@ import (
 // label names system sys in the UI.
 func label(sys string) string { return library.SystemOf(sys).Label }
 
-// refreshPresent finds the systems to list: those with a folder in a game dir, then the custom
+// refreshPresent finds the systems to list, by name: those with a folder in a game dir, the custom
 // systems and any other system a custom game is in. Done on start, after scans and when settings
 // change them, never per frame. Caller holds a.mu (or is Run).
 func (a *app) refreshPresent() {
@@ -42,6 +44,14 @@ func (a *app) refreshPresent() {
 			a.present = append(a.present, s)
 		}
 	}
+	a.sortPresent()
+}
+
+// sortPresent puts the systems in order of their names as shown, which a theme may change. Caller holds a.mu.
+func (a *app) sortPresent() {
+	slices.SortStableFunc(a.present, func(x, y string) int {
+		return strings.Compare(strings.ToLower(a.sysInfo(x).Label), strings.ToLower(a.sysInfo(y).Label))
+	})
 }
 
 // pick is one entry of the systems page.
@@ -132,6 +142,9 @@ func (a *app) sysItem(i, n int) (x, y, w, h float64) {
 		return x0 + float64(i%cols)*(w+g), y0 + float64(i/cols)*(h+g), w, h
 	case "strip": // slides with sysPos; the entry in the middle grows by [box] zoom, pushing its neighbours aside
 		w, h = a.px(th.ItemW), a.px(th.ItemH)
+		if k := view / (h * max(a.th.Box.Zoom, 1)); k < 1 { // a short window (a phone): smaller, so the grown one keeps off the description
+			w, h = w*k, h*k
+		}
 		d := a.sysOff(i, n)
 		grow := (a.th.Box.Zoom - 1) * a.sysNear(i, n)
 		x := float64(a.w)/2 + d*(w+a.px(th.Gap)) + math.Copysign(min(math.Abs(d), 1)*w*(a.th.Box.Zoom-1)/2, d)
@@ -359,9 +372,9 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 		var img *ebiten.Image
 		lbl := p.label
 		if a.sysShows("image") {
-			img = a.sysImage(p.system)
-			if l := a.sysLogo(p.system); th.Systems.Logo && l != nil {
-				img, lbl = l, "" // the logo is the name
+			var named bool
+			if img, named = a.sysPicture(p.system, th.Systems.Image, th.Systems.Logo); named {
+				lbl = ""
 			}
 		}
 		if !a.sysShows("label") && img != nil {
@@ -456,8 +469,8 @@ func (a *app) drawSystems(dst *ebiten.Image) {
 }
 
 // drawSysRing draws the systems page as the library's carousel: each system's logo (else its
-// picture, else its name) standing on a ring over a mirror floor, turning to the selected one
-// the short way round. Its hit rects go in a.rects for the mouse.
+// picture, else its name) on a ring, all centred on one line whatever their heights, each with its
+// mirror image under it, turning to the selected one the short way round. Its hit rects go in a.rects for the mouse.
 func (a *app) drawSysRing(dst *ebiten.Image, ps []pick) {
 	th, ring, n := a.th, a.th.Ring, len(ps)
 	top, bottom := a.sysArea()
@@ -469,8 +482,8 @@ func (a *app) drawSysRing(dst *ebiten.Image, ps []pick) {
 	step := ring.Spacing * math.Pi / 180
 	r := bw * 1.1 / math.Sin(step) // neighbours a little more than a logo's width apart
 	a.carSlot = r * math.Sin(step) // for dragging it round
-	floor := top + (bottom-top+bh*th.Box.Zoom*(1-0.4*refl))/2
-	c := cam{vx: float64(a.w) / 2, vy: floor - bh/2, dist: r * 1.8}
+	mid := top + (bottom-top-bh*th.Box.Zoom*0.4*refl)/2
+	c := cam{vx: float64(a.w) / 2, vy: mid, dist: r * 1.8} // looking straight at the line: it stays level further round
 	type entry struct {
 		i      int
 		z      float64
@@ -488,27 +501,23 @@ func (a *app) drawSysRing(dst *ebiten.Image, ps []pick) {
 		i := mod(base+k, n)
 		sin, cos := math.Sincos(ang)
 		pop := 1 + (th.Box.Zoom-1)*math.Max(0, 1-math.Abs(ang)/step) // the one in front stands out
-		ctr := v3{c.vx + r*sin, floor, r * (1 - cos)}                // where it stands on the floor
-		bright := 1 - 0.55*(1-cos)/2                                 // darker further round
+		ctr := v3{c.vx + r*sin, mid, r * (1 - cos)}
+		bright := 1 - 0.55*(1-cos)/2 // darker further round
 		e := entry{i: i, z: ctr.z, bright: bright}
-		img := a.sysImage(ps[i].system)
-		if l := a.sysLogo(ps[i].system); th.Systems.Logo && l != nil {
-			img = l
-		}
-		if img != nil {
+		if img := a.ringImage(ps[i]); img != nil {
 			w, h := fitIn(img, bw*pop, bh*pop)
-			ex, ey := v3{cos, 0, sin}.mul(w/2), v3{0, h, 0}
-			bl, br := ctr.sub(ex), ctr.add(ex)
-			e.f = whole(img, bl.sub(ey), br.sub(ey), bl, br, float32(bright))
+			ex, ey := v3{cos, 0, sin}.mul(w/2), v3{0, h / 2, 0}
+			l, r := ctr.sub(ex), ctr.add(ex)
+			e.f = whole(img, l.sub(ey), r.sub(ey), l.add(ey), r.add(ey), float32(bright))
 		} else { // no picture: its name, a flat label at its place
-			e.f.tl = ctr.sub(v3{0, bh * pop / 2, 0})
+			e.f.tl = ctr
 		}
 		es = append(es, e)
 	}
 	slices.SortFunc(es, func(p, q entry) int { return cmp.Compare(q.z, p.z) }) // far first
 	for _, e := range es {
 		if e.f.img != nil && refl > 0 {
-			drawReflection(dst, c, e.f, floor, refl, 1)
+			drawReflection(dst, c, e.f, e.f.bl.y, refl, 1)
 		}
 	}
 	for _, e := range es {
@@ -535,11 +544,61 @@ func fitIn(img *ebiten.Image, maxW, maxH float64) (w, h float64) {
 	return float64(b.Dx()) * k, float64(b.Dy()) * k
 }
 
-// sysImage is system sys's picture from the theme ([systems] image), or nil. Loaded once per theme.
-// shortcut: decoded on the UI thread on first draw; fine for a few dozen small pictures, move to the art loader if themes ship big ones.
-func (a *app) sysImage(sys string) *ebiten.Image { return a.sysImageOf(sys, a.th.Systems.Image) }
+// sysPicture is what stands for system sys: with logo its logo, which is its name too (named), else its
+// picture at the theme's path pattern, else its logo all the same, else the built-in machine; nil if it has none.
+func (a *app) sysPicture(sys, pattern string, logo bool) (img *ebiten.Image, named bool) {
+	if sys == favSys {
+		return a.favImage(), false
+	}
+	l := a.sysLogo(sys)
+	if logo && l != nil {
+		return l, true
+	}
+	return cmp.Or(a.sysImageOf(sys, pattern), l, a.sysImageOf(sys, "machines/{system}.png")), false
+}
 
-// sysImageOf is sysImage for another path pattern (the pane's system_image).
+// favImage is the Favorites entry's picture: a heart, with room around it or it would outsize the consoles.
+func (a *app) favImage() *ebiten.Image {
+	return a.madeImage("made:heart", func() *ebiten.Image {
+		img := ebiten.NewImage(340, 340)
+		drawIcon(img, '♥', 170, 170, 240, heartColor)
+		return img
+	})
+}
+
+// ringImage is entry p's picture on the ring, which writes no names: one that isn't a logo gets its name under it.
+func (a *app) ringImage(p pick) *ebiten.Image {
+	pic, named := a.sysPicture(p.system, a.th.Systems.Image, a.th.Systems.Logo)
+	if pic == nil || named {
+		return pic
+	}
+	return a.madeImage("made:"+p.system+":"+p.label, func() *ebiten.Image {
+		f := &text.GoTextFace{Source: a.font.Source, Size: 60}
+		lw, lh := measure(p.label, f)
+		pw, ph := fitIn(pic, 480, 280)
+		w := max(pw, lw)
+		img := ebiten.NewImage(int(math.Ceil(w)), int(math.Ceil(ph+lh)))
+		drawFace(img, pic, (w-pw)/2, 0, pw, ph, 1)
+		a.drawText(img, p.label, f, (w-lw)/2, ph, a.th.Text)
+		return img
+	})
+}
+
+// madeImage keeps the picture draw makes with the systems' others, until the theme changes.
+func (a *app) madeImage(key string, draw func() *ebiten.Image) *ebiten.Image {
+	if img := a.sysImgs[key]; img != nil {
+		return img
+	}
+	img := draw()
+	if a.sysImgs == nil {
+		a.sysImgs = map[string]*ebiten.Image{}
+	}
+	a.sysImgs[key] = img
+	return img
+}
+
+// sysImageOf is system sys's picture from the theme, at path pattern ([systems] image, the pane's system_image), or nil. Loaded once per theme.
+// shortcut: decoded on the UI thread on first draw; fine for a few dozen small pictures, move to the art loader if themes ship big ones.
 func (a *app) sysImageOf(sys, pattern string) *ebiten.Image {
 	key := strings.ReplaceAll(pattern, "{system}", sys)
 	return a.onceImage(key, func() ([]byte, error) { return a.th.ReadFile(key) })
@@ -558,7 +617,8 @@ func (a *app) sysLogo(sys string) *ebiten.Image {
 // logoKey prefixes downloaded system logos in sysImgs, so a scrape can drop just those.
 const logoKey = "logo:"
 
-// onceImage decodes the picture read returns (missing: nil) the first time key is asked for.
+// onceImage decodes the picture read returns (missing: nil) the first time key is asked for, less its
+// clear margins: ScreenScraper's logos have uneven ones, which would set them off centre.
 func (a *app) onceImage(key string, read func() ([]byte, error)) *ebiten.Image {
 	if img, ok := a.sysImgs[key]; ok {
 		return img
@@ -573,7 +633,10 @@ func (a *app) onceImage(key string, read func() ([]byte, error)) *ebiten.Image {
 		if m, err := art.DecodeReader(bytes.NewReader(b), 1024); err != nil {
 			a.status = trf("theme image: %s", err)
 		} else {
-			img = ebiten.NewImageFromImage(m)
+			if strings.HasPrefix(key, logoKey) {
+				liftDark(m, a.th.Text, a.th.Bg)
+			}
+			img = ebiten.NewImageFromImage(trimClear(m))
 		}
 	}
 	if a.sysImgs == nil {
@@ -581,4 +644,77 @@ func (a *app) onceImage(key string, read func() ([]byte, error)) *ebiten.Image {
 	}
 	a.sysImgs[key] = img
 	return img
+}
+
+// liftDark lightens, in place, the parts of logo m too dark to see on a dark theme, towards its text
+// colour: logos made for white paper have black letters. A light background leaves them as they are, and
+// so does a logo with white in it: its dark parts are the plate its white letters stand on (3DO, MSX).
+func liftDark(m image.Image, text, bg theme.Color) {
+	p, ok := m.(*image.RGBA)
+	if !ok || text.A == 0 || luma(unpm(bg)) > 0.5 {
+		return
+	}
+	px := func(i int) (c [3]float64, al float64) { // RGBA is premultiplied
+		al = float64(p.Pix[i+3]) / 255
+		return [3]float64{float64(p.Pix[i]) / 255 / al, float64(p.Pix[i+1]) / 255 / al, float64(p.Pix[i+2]) / 255 / al}, al
+	}
+	var seen, white int
+	for i := 0; i+3 < len(p.Pix); i += 4 {
+		if p.Pix[i+3] > 128 {
+			c, _ := px(i)
+			seen++
+			if min(c[0], c[1], c[2]) > 0.85 {
+				white++
+			}
+		}
+	}
+	if white*25 > seen { // over 4% white
+		return
+	}
+	const floor = 0.6 // the least brightness a logo's part keeps
+	tc := unpm(text)
+	ty := luma(tc)
+	for i := 0; i+3 < len(p.Pix); i += 4 {
+		if p.Pix[i+3] == 0 {
+			continue
+		}
+		c, al := px(i)
+		y := max(luma(c), 0.7*max(c[0], c[1], c[2])) // a strong colour looks brighter than its luma
+		if y >= floor || y >= ty {
+			continue
+		}
+		t := (floor - y) / (ty - y)
+		for k := range 3 {
+			p.Pix[i+k] = uint8(min(255, 255*al*(c[k]+(tc[k]-c[k])*t)))
+		}
+	}
+}
+
+// unpm is c's colour without its premultiplied alpha, 0..1 a channel.
+func unpm(c theme.Color) [3]float64 {
+	a := max(float64(c.A), 1)
+	return [3]float64{float64(c.R) / a, float64(c.G) / a, float64(c.B) / a}
+}
+
+func luma(c [3]float64) float64 { return 0.299*c[0] + 0.587*c[1] + 0.114*c[2] }
+
+// trimClear is m without the clear rows and columns around its picture.
+func trimClear(m image.Image) image.Image {
+	p, ok := m.(*image.RGBA)
+	if !ok {
+		return m
+	}
+	b := p.Bounds()
+	r := image.Rectangle{Min: b.Max, Max: b.Min}
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if p.Pix[p.PixOffset(x, y)+3] > 16 { // fainter is a scaled edge or a stray pixel
+				r.Min.X, r.Min.Y, r.Max.X, r.Max.Y = min(r.Min.X, x), min(r.Min.Y, y), max(r.Max.X, x+1), max(r.Max.Y, y+1)
+			}
+		}
+	}
+	if r.Empty() {
+		return m
+	}
+	return p.SubImage(r)
 }

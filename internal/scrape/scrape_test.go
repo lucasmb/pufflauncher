@@ -106,7 +106,7 @@ func TestProvidersAndDownload(t *testing.T) {
 				{"type":"manuel","region":"us","url":"%[1]s/file/manual.php"},
 				{"type":"video","url":"%[1]s/file/video.php"}],
 				"noms":[{"region":"jp","text":"Gēmu"},{"region":"ss","text":"The Game"}],
-				"synopsis":[{"langue":"fr","text":"Un jeu"},{"langue":"en","text":"A game"}],
+				"synopsis":[{"langue":"fr","text":"Un jeu"},{"langue":"en","text":"A &quot;game&quot;"}],
 				"dates":[{"region":"jp","text":"1998-01-01"},{"region":"eu","text":"1997-10-01"}],
 				"developpeur":{"id":"1","text":"Dinamic"},"editeur":{"id":"2","text":"Dinamic Multimedia"},
 				"genres":[{"noms":[{"langue":"en","text":"Adventure"}]}],
@@ -173,7 +173,7 @@ func TestProvidersAndDownload(t *testing.T) {
 		}
 	}
 	in := LoadInfo(dir, g)
-	if in.Name != "The Game" || in.Description != "A game" || in.Year != "1997" || in.Developer != "Dinamic" || in.Genre != "Adventure" || !in.Checked.Info ||
+	if in.Name != "The Game" || in.Description != `A "game"` || in.Year != "1997" || in.Developer != "Dinamic" || in.Genre != "Adventure" || !in.Checked.Info ||
 		in.Score != "16" || in.Rating != "PEGI 12" || in.Support != "cd-disquette" || in.Players != "1" ||
 		in.Checked.Extras != box3d|logo { // the missing logo is checked too, so it isn't asked for again
 		t.Fatalf("info: %+v", in)
@@ -289,7 +289,7 @@ func TestLDValue(t *testing.T) {
 	}
 }
 
-// System logos: one list call, the world logo over a regional one, none fetched twice.
+// System logos: one list call, the world logo over a regional one, each folder sharing an id its own region's, none fetched twice.
 func TestSystemLogos(t *testing.T) {
 	var lists, got []string
 	var srv *httptest.Server
@@ -300,6 +300,7 @@ func TestSystemLogos(t *testing.T) {
 			fmt.Fprintf(w, `{"response":{"systemes":[{"id":4,"medias":[
 				{"type":"wheel","region":"jp","url":"%[1]s/logo/jp"},{"type":"photo","region":"wor","url":"%[1]s/photo"},
 				{"type":"wheel","region":"wor","url":"%[1]s/logo/wor"}]},
+				{"id":1,"medias":[{"type":"wheel","region":"wor","url":"%[1]s/logo/md"},{"type":"wheel","region":"us","url":"%[1]s/logo/genesis"}]},
 				{"id":75,"medias":[{"type":"wheel","region":"wor","url":"%[1]s/logo/mame"}]}]}}`, srv.URL)
 		default:
 			got = append(got, r.URL.Path)
@@ -311,11 +312,11 @@ func TestSystemLogos(t *testing.T) {
 	ss.Base, ss.Gap = srv.URL, 0
 	dir := t.TempDir()
 	for range 2 {
-		if _, err := ss.SystemLogos(context.Background(), []string{library.SNES, "nonsense", "fbneo"}, dir); err != nil {
+		if _, err := ss.SystemLogos(context.Background(), []string{library.SNES, "nonsense", "fbneo", "megadrive", "genesis"}, dir); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(lists) != 1 || !slices.Equal(got, []string{"/logo/wor"}) || Logo(dir, library.SNES) == "" {
+	if len(lists) != 1 || !slices.Equal(got, []string{"/logo/wor", "/logo/md", "/logo/genesis"}) || Logo(dir, library.SNES) == "" {
 		t.Fatalf("lists %v, downloads %v, logo %q", lists, got, Logo(dir, library.SNES))
 	}
 }

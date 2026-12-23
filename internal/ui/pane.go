@@ -31,6 +31,7 @@ import (
 type gameInfo struct {
 	info          scrape.Info
 	manual, video string
+	saves         []library.Save
 }
 
 // infoFor returns g's scraped info, reading it from disk the first time. Caller holds a.mu.
@@ -39,6 +40,7 @@ func (a *app) infoFor(g library.Game) *gameInfo {
 		return gi
 	}
 	gi := loadInfo(a.mediaDir(), a.artDirs(), g)
+	gi.saves = a.lib.Saves(g, a.saveFiles())
 	a.infos[g.ID] = gi
 	return gi
 }
@@ -77,11 +79,12 @@ func (a *app) loadInfos() {
 	if needsInfo(a.sort) {
 		a.status = trf("Reading info of %d games to sort them…", len(todo))
 	}
-	dir, dirs := a.mediaDir(), a.artDirs()
+	dir, dirs, lib, saveFiles := a.mediaDir(), a.artDirs(), a.lib, a.saveFiles
 	go func() {
 		got := map[string]*gameInfo{}
 		for _, g := range todo {
 			got[g.ID] = loadInfo(dir, dirs, g)
+			got[g.ID].saves = lib.Saves(g, saveFiles())
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -157,7 +160,7 @@ func (a *app) sidePane() (x, y, w, h float64, ok bool) {
 			if p.Position == theme.PaneRight {
 				x = float64(a.w) - size
 			}
-			return x, 0, size, min(float64(a.h), a.barTop()), true // the touch bar is bottom right
+			return x, 0, size, float64(a.h), true // the touch bar stands on it: drawPane keeps the text above it
 		}
 		x = pad
 		if p.Position == theme.PaneRight {
@@ -230,6 +233,9 @@ func (a *app) edgeShadow(dst *ebiten.Image, x, y, w, h, k float64) {
 	}
 }
 
+// maxSaves is how many of a game's saves and save states the pane lists, newest first.
+const maxSaves = 8
+
 // drawPane shows the selected game's info, laid out by the theme's pane sections.
 func (a *app) drawPane(dst *ebiten.Image) {
 	a.paneMax, a.paneAuto, a.artRect = 0, 0, [4]float64{} // until text that doesn't fit, or the art, is drawn
@@ -255,7 +261,11 @@ func (a *app) drawPane(dst *ebiten.Image) {
 	if a.paneImg != nil {
 		drawFace(dst, a.paneImg, px0, py0, pw, ph, 1)
 	} else {
-		fillRound(dst, px0, py0, pw, ph, radius, dim(th.Panel, 0xf0))
+		alpha := uint8(0xf0)
+		if filled {
+			alpha = 0xff // it covers the games: what is under it would show through as ghosts
+		}
+		fillRound(dst, px0, py0, pw, ph, radius, dim(th.Panel, alpha))
 	}
 	if bw := th.Pane.Border; bw > 0 && !filled {
 		strokeRound(dst, px0, py0, pw, ph, radius, a.px(bw), cmp.Or(th.Pane.BorderColor, dim(th.Accent, 0x60)))
@@ -264,8 +274,10 @@ func (a *app) drawPane(dst *ebiten.Image) {
 	if filled {
 		inset = a.px(26) // more air in a pane that meets the window's edges
 	}
-	x, y, w, bottom := px0+inset, py0+inset, pw-2*inset, py0+ph-inset
-	titleH, textH, headH := a.px(th.Pane.TitleSz*1.22), a.px(th.Pane.TextSz*1.5), a.px(th.SmallSize*1.6)
+	x, y, w, bottom := px0+inset, py0+inset, pw-2*inset, min(py0+ph-inset, a.barTop())
+	// from the faces, not the theme's sizes: the item view draws them bigger
+	titleH, textH, headH := a.titleFace.Size*1.22, a.paneFace.Size*1.6, a.px(th.SmallSize*2.4)
+	iconS := a.paneFace.Size * 1.15 // the pictures before headings and detail rows
 	cols := th.Pane.Columns
 	wide := pw > ph*1.2 && len(cols) == 0 // e.g. a bottom pane: art on the left, text beside it
 
@@ -349,17 +361,20 @@ func (a *app) drawPane(dst *ebiten.Image) {
 	var scrolling bool
 	clipTop := top
 	fits := func(h float64) bool { return scrolling || y+h <= bottom }
-	// heading starts a section with a small accent label and a hairline after it.
-	heading := func(label string) {
+	// heading starts a section with its picture, a small accent label and a hairline after it.
+	heading := func(icon rune, label string) {
+		y += a.px(6) // air between sections
 		if !fits(headH) {
 			y = bottom
 			return
 		}
-		a.drawText(dst, label, a.small, x, y, th.Accent)
+		mid := y + a.px(th.SmallSize*0.7)
+		drawIcon(dst, icon, x+iconS/2, mid, iconS, th.Accent)
+		lx := x + iconS + a.px(8)
+		a.drawText(dst, label, a.small, lx, y, th.Accent)
 		lw, _ := measure(label, a.small)
-		ly := y + a.px(th.SmallSize*0.7)
-		vector.FillRect(dst, float32(x+lw+a.px(10)), float32(ly), float32(w-lw-a.px(10)), float32(a.px(1)), dim(th.Accent, 0x40), false)
-		y += headH
+		vector.FillRect(dst, float32(lx+lw+a.px(10)), float32(mid), float32(x+w-lx-lw-a.px(10)), float32(a.px(1)), dim(th.Accent, 0x40), false)
+		y += headH - a.px(6)
 	}
 	// pill draws a rounded chip at (cx, y) and returns its width.
 	pill := func(cx float64, label string, lit bool) float64 {
@@ -386,6 +401,8 @@ func (a *app) drawPane(dst *ebiten.Image) {
 		}
 		if wide {
 			from = 0 // the art is beside the text
+		} else if from > 0 && from < len(sections) && sections[from] == "title" {
+			from++ // the name and its chips stay put: only what follows them scrolls
 		}
 	sectionLoop:
 		for si, sec := range sections {
@@ -407,13 +424,10 @@ func (a *app) drawPane(dst *ebiten.Image) {
 					sys = g.Sys()
 				}
 				si := a.sysInfo(sys)
-				img, logo := a.sysImageOf(sys, cmp.Or(th.Pane.SysImage, th.Systems.Image)), false
-				if l := a.sysLogo(sys); th.Pane.SysLogo && l != nil {
-					img, logo = l, true
-				}
-				hh, pillH := a.px(th.Pane.TextSz*2.8), a.px(th.SmallSize*1.75)
+				img, logo := a.sysPicture(sys, cmp.Or(th.Pane.SysImage, th.Systems.Image), th.Pane.SysLogo)
+				hh, pillH := f.Size*2.8, a.px(th.SmallSize*1.75)
 				if logo {
-					hh = a.px(th.Pane.TextSz * 4.4) // the logo is the name: give it room to read
+					hh = f.Size * 4.4 // the logo is the name: give it room to read
 				}
 				if !fits(hh) {
 					continue
@@ -431,7 +445,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 					tx += iw + a.px(14)
 				}
 				if l := wrap(si.Label, f, x+w-tx-cw-a.px(10), 1); len(l) > 0 && !logo {
-					a.drawText(dst, l[0], f, tx, y+hh/2-textH*0.95, th.Text)
+					a.drawText(dst, l[0], f, tx, y+hh/2-f.Size*1.45, th.Text)
 				}
 				sub := si.Maker
 				if si.Year > 0 {
@@ -441,8 +455,11 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				if logo {
 					subY = y + (hh-a.px(th.SmallSize*1.2))/2
 				}
-				if l := wrap(sub, a.small, x+w-tx-cw-a.px(10), 1); len(l) > 0 { // clear of the count, as the name
-					a.drawText(dst, l[0], a.small, tx, subY, th.Dim)
+				for _, t := range []string{sub, strconv.Itoa(si.Year)} { // clear of the count, as the name: the year alone, or nothing, beats "…"
+					if tw, _ := measure(t, a.small); tw <= x+w-tx-cw-a.px(10) && t != "0" {
+						a.drawText(dst, t, a.small, tx, subY, th.Dim)
+						break
+					}
 				}
 				top := y
 				y += (hh - pillH) / 2
@@ -457,6 +474,9 @@ func (a *app) drawPane(dst *ebiten.Image) {
 						ar = 1 // a column of its own (puffbanner): as tall as wide
 					}
 					fh := min(w*ar, (bottom-y)*th.Pane.Art.Height)
+					if room := bottom - y - textH*7; fh > room { // a short pane (a phone): smaller art, down to half, so the text has room to read
+						fh = max(room, fh/2)
+					}
 					art(x, y, w, fh)
 					y += fh + a.px(16)
 				}
@@ -481,7 +501,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 					if fits(titleH) {
 						if i == 0 && g.Favorite {
 							hs := a.titleFace.Size * 0.8
-							drawHeart(dst, x, y+(titleH-hs)/2-a.px(2), hs, theme.Color{R: 0xe8, G: 0x3b, B: 0x5a, A: 0xff})
+							drawHeart(dst, x, y+(titleH-hs)/2-a.px(2), hs, heartColor)
 						}
 						a.drawText(dst, l, a.titleFace, x+hx, y, th.Text)
 					}
@@ -544,17 +564,19 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				y += a.px(6)
 			case "details":
 				rows := [][2]string{{tr("Genre"), in.Genre}, {tr("Players"), in.Players}, {tr("Developer"), in.Developer}, {tr("Publisher"), in.Publisher}, {tr("Path"), gamePath(g)}}
+				icons := []rune{'🕹', '🗣', '🖥', '⚑', '🖴'}
 				lw, any := 0.0, false
 				for _, r := range rows {
 					if tw, _ := measure(r[0], f); r[1] != "" {
 						lw, any = max(lw, tw), true
 					}
 				}
-				if !any {
-					continue
+				lx := x + iconS + a.px(12) // labels after the pictures
+				lw += iconS + a.px(12)
+				if any {
+					heading('🛈', tr("DETAILS"))
 				}
-				heading(tr("DETAILS"))
-				for _, r := range rows {
+				for ri, r := range rows {
 					if r[1] == "" {
 						continue
 					}
@@ -565,16 +587,46 @@ func (a *app) drawPane(dst *ebiten.Image) {
 					for i, l := range lines {
 						if fits(textH) {
 							if i == 0 {
-								a.drawText(dst, r[0], f, x, y, th.Dim)
+								drawIcon(dst, icons[ri], x+iconS/2, y+textH*0.4, iconS, dim(th.Dim, 0xe0))
+								a.drawText(dst, r[0], f, lx, y, th.Dim)
 							}
 							a.drawText(dst, l, f, x+lw+a.px(14), y, th.Text)
 						}
 						y += textH
 					}
 				}
+				if any {
+					y += a.px(8)
+				}
+				if len(gi.saves) == 0 {
+					continue
+				}
+				heading('💾', tr("SAVES"))
+				for i, s := range gi.saves {
+					if !fits(textH) {
+						break
+					}
+					if i == maxSaves {
+						a.drawText(dst, trf("…and %d more", len(gi.saves)-i), f, x, y, th.Dim)
+						y += textH
+						break
+					}
+					name, icon := trf("Save (%s)", s.Ext), '🖬'
+					if s.State != "" {
+						name, icon = trf("Save state %s", s.State), '⟲'
+					}
+					at := when(s.Time)
+					tw, _ := measure(at, f)
+					drawIcon(dst, icon, x+iconS/2, y+textH*0.4, iconS, dim(th.Dim, 0xe0))
+					if l := wrap(name, f, w-tw-iconS-a.px(26), 1); len(l) > 0 {
+						a.drawText(dst, l[0], f, x+iconS+a.px(12), y, th.Text)
+					}
+					a.drawText(dst, at, f, x+w-tw, y, th.Dim)
+					y += textH
+				}
 				y += a.px(8)
 			case "media":
-				heading(tr("MEDIA"))
+				heading('🖼', tr("MEDIA"))
 				cx, gap, rowH := x, a.px(6), a.px(th.SmallSize*1.75)
 				for _, m := range []struct {
 					label string
@@ -594,7 +646,7 @@ func (a *app) drawPane(dst *ebiten.Image) {
 				if in.Description == "" {
 					continue
 				}
-				heading(tr("ABOUT"))
+				heading('🖹', tr("ABOUT"))
 				for _, l := range wrap(in.Description, f, w, math.MaxInt) {
 					if !fits(textH) {
 						break sectionLoop

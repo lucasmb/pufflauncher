@@ -72,33 +72,40 @@ cross: ## build release binaries into dist/ [ICON=icon.png for the .exe icon]
 	GOOS=darwin  GOARCH=amd64 go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(DIST)/pufflauncher-macos-amd64 $(PKG)
 
 # A Linux binary has no icon of its own, and docks and menus take theirs from a desktop entry
-# (matched by the window's X11 class, its title): the AppImage carries the icon and that entry. appimagetool comes from PATH, else is downloaded into dist/ once.
-APPDIR       := $(DIST)/AppDir
+# (matched by the window's X11 class, its title): the AppImage carries the icon and that entry. appimagetool comes from PATH, else is downloaded into bin/ once.
+# Build files stay in bin/, so dist/ holds only what a release uploads.
+APPDIR       := bin/AppDir
 APPIMAGE     := $(DIST)/pufflauncher-linux-x86_64.AppImage
-APPIMAGETOOL ?= $(or $(shell command -v appimagetool 2>/dev/null),$(DIST)/appimagetool)
+APPIMAGETOOL ?= $(or $(shell command -v appimagetool 2>/dev/null),bin/appimagetool)
+APPICONS     := assets/AppIcons/Assets.xcassets/AppIcon.appiconset
 
-appimage: ## build dist/pufflauncher-linux-x86_64.AppImage, with the app icon and a menu entry
-	rm -rf $(APPDIR) && mkdir -p $(APPDIR)/usr/bin $(APPDIR)/usr/share/icons/hicolor/256x256/apps
+appimage: ## build dist/pufflauncher-linux-x86_64.AppImage, with the app icons (assets/AppIcons) and a menu entry
+	rm -rf $(APPDIR) && mkdir -p $(APPDIR)/usr/bin $(DIST)
 	go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $(APPDIR)/usr/bin/pufflauncher $(PKG)
 	cp LICENSE THIRD_PARTY_NOTICES.txt $(APPDIR)/
-	cp internal/ui/icon.png $(APPDIR)/pufflauncher.png
-	cp internal/ui/icon.png $(APPDIR)/usr/share/icons/hicolor/256x256/apps/pufflauncher.png
+	for s in 16 32 64 128 256 512; do \
+	  mkdir -p $(APPDIR)/usr/share/icons/hicolor/$${s}x$${s}/apps && \
+	  cp $(APPICONS)/$$s.png $(APPDIR)/usr/share/icons/hicolor/$${s}x$${s}/apps/pufflauncher.png || exit 1; \
+	done
+	cp $(APPICONS)/256.png $(APPDIR)/pufflauncher.png
 	ln -s pufflauncher.png $(APPDIR)/.DirIcon
 	ln -s usr/bin/pufflauncher $(APPDIR)/AppRun
 	printf '[Desktop Entry]\nType=Application\nName=pufflauncher\nComment=Shelves of your ScummVM, DOS and console games\nExec=pufflauncher\nIcon=pufflauncher\nCategories=Game;\nTerminal=false\nStartupWMClass=pufflauncher\n' > $(APPDIR)/pufflauncher.desktop
-	test -x $(APPIMAGETOOL) || { curl -fL -o $(DIST)/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage && chmod +x $(DIST)/appimagetool; }
+	test -x $(APPIMAGETOOL) || { mkdir -p bin && curl -fL -o $(APPIMAGETOOL) https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage && chmod +x $(APPIMAGETOOL); }
 	ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 $(APPIMAGETOOL) --no-appstream $(APPDIR) $(APPIMAGE)
 	@ls -lh $(APPIMAGE)
 
 notices: ## regenerate THIRD_PARTY_NOTICES.txt: the license of every module built into the desktop binaries
 	{ echo "pufflauncher is GPL-3.0-or-later (see LICENSE). It is built with these modules, under their own licenses."; \
 	  echo "Bundled fonts carry their SIL Open Font License beside them (internal/ui/promptfont, internal/theme/builtin/pufftheme/fonts);"; \
-	  echo "the system pictures' authors and licenses are in internal/theme/systems/CREDITS.md."; \
+	  echo "the ES-DE system list and the system pictures' credits are at the end of this file."; \
 	  for os in linux darwin windows; do GOOS=$$os go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' $(PKG); done | sort -u | \
 	  while read -r mod ver dir; do \
 	    printf '\n\n==== %s %s ====\n\n' "$$mod" "$$ver"; \
 	    cat $$(ls "$$dir" | grep -i -E '^(licen[cs]e|copying|unlicense|notice)' | sed "s|^|$$dir/|"); \
-	  done; } > THIRD_PARTY_NOTICES.txt
+	  done; \
+	  printf '\n\n==== ES-DE system list ====\n\n'; cat internal/library/ES-DE_LICENSE.txt; \
+	  printf '\n\n==== System pictures ====\n\n'; cat internal/theme/systems/CREDITS.md; } > THIRD_PARTY_NOTICES.txt
 
 pack: ## convert games to .sqsh: make pack SRC="folder/ game.zip" [COMP=xz] [OUT=dir]
 	@test -n "$(SRC)" || { echo 'usage: make pack SRC="path/to/folder path/to/game.zip" [COMP=zstd|xz|gzip] [OUT=dir]'; exit 2; }

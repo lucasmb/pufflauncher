@@ -105,7 +105,8 @@ cards = true        # grid and strip: false drops the cards, so pictures float a
                     # but the selected one is dimmed (good for transparent controller pictures)
 ```
 
-- `image`: the system's picture. Systems without one show their name. With `label` left out, the name is shown
+- `image`: the system's picture. Systems without one show their logo, else the built-in machine, else their name;
+  Favorites shows a heart. With `label` left out, the name is shown
   only for systems that have no picture, so logo images can stand alone.
 - `maker`, `year`, `count`: a dim line under the name (cards) or at the right (list), in the order listed.
 - `description`: the selected system's description, under the entries.
@@ -307,6 +308,7 @@ position = "right"   # right, left, bottom, top or none. top: full width over th
                      # then shows only while you type (set [count] position = "status" to keep the count)
 size = 340           # width for right/left, height for bottom/top; 1 or less is a share of the window (0.33)
 sections = ["system", "art", "title", "details", "media", "description"]   # any of these, in this order; leave one out to hide it
+                     # (details also lists the game's saves and save states)
 # columns = [["system", "description"], ["title", "details"], ["art"]]   # in place of sections: columns side
                      # by side, left to right, each stacking its sections (a hairline between them)
 title_logo = false   # true: the title section shows the game's logo (else marquee), once downloaded, in place of its name

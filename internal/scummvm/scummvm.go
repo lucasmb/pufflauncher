@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -141,6 +142,46 @@ func InstalledCores(cores []string) []string {
 		if p := firstExisting(corePaths(c)); p != "" {
 			out = append(out, p)
 		}
+	}
+	return out
+}
+
+// SaveDirs lists the folders RetroArch installs keep saves and save states in, as their retroarch.cfg says.
+func SaveDirs() []string {
+	home, _ := os.UserHomeDir()
+	var out []string
+	for _, cfg := range []string{
+		filepath.Join(home, ".config/retroarch/retroarch.cfg"),
+		filepath.Join(home, ".var/app/org.libretro.RetroArch/config/retroarch/retroarch.cfg"),
+		filepath.Join(home, "Library/Application Support/RetroArch/config/retroarch.cfg"),
+		filepath.Join(os.Getenv("APPDATA"), `RetroArch\retroarch.cfg`), `C:\RetroArch-Win64\retroarch.cfg`,
+	} {
+		if b, err := os.ReadFile(cfg); err == nil {
+			out = append(out, parseSaveDirs(string(b), filepath.Dir(cfg), home)...)
+		}
+	}
+	return out
+}
+
+// parseSaveDirs reads the save folders from retroarch.cfg's text. dir is the file's folder, which a path
+// starting with ":" is in, and where saves/ and states/ are when the file names none.
+func parseSaveDirs(cfg, dir, home string) []string {
+	out := []string{filepath.Join(dir, "saves"), filepath.Join(dir, "states")}
+	for line := range strings.Lines(cfg) {
+		k, v, _ := strings.Cut(line, "=")
+		i := slices.Index([]string{"savefile_directory", "savestate_directory"}, strings.TrimSpace(k))
+		if v = strings.Trim(strings.TrimSpace(v), `"`); i < 0 || v == "" || v == "default" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(v, "~"); ok {
+			v = filepath.Join(home, rest)
+		} else if rest, ok := strings.CutPrefix(v, ":"); ok {
+			v = filepath.Join(dir, strings.ReplaceAll(rest, `\`, "/"))
+		}
+		out[i] = v
+	}
+	if out[0] == out[1] {
+		out = out[:1]
 	}
 	return out
 }

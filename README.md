@@ -111,7 +111,11 @@ Custom games, and Media and scraping. Enter opens one, Esc goes back to the list
 anywhere. On a first start (no games and no game folders yet) they open on *Get started*: language, game
 folders, and the RetroArch and ScummVM programs with what was found on its own; *Done* looks for games. It is
 listed only until game folders are set, as the other sections hold the same settings.
-Appearance → *Launch animation* turns off the box animation before a game starts (`no_launch_animation`). *Media and scraping* downloads media, or rescans for games, for every system or just one ("System ‹ … ›"),
+Appearance → *Launch animation* turns off the box animation before a game starts (`no_launch_animation`).
+*Continue from the latest save state* (`resume`: `ask`, `always` or `off`; desktop only) asks, when a game's newest
+save is a RetroArch save state (or a ScummVM save), whether to continue from it or start over; `always` continues
+without asking. A state older than the game's own save is never offered, as loading it would bring the old save back.
+RetroArch for Android can't be told to load a state, so there the setting is hidden. *Media and scraping* downloads media, or rescans for games, for every system or just one ("System ‹ … ›"),
 with the scraper settings below. Scraping only ever fetches what is still missing, and a game is not asked
 again for media no provider had (only "Download all media again" does); `pufflauncher scrape -system snes`
 does the same from a terminal.
@@ -186,7 +190,7 @@ layout, using ES-DE's media (`pufflauncher import-esde`), and moving old media.
 **Themes:** see **[docs/THEMES.md](docs/THEMES.md)** for how to make one, with every setting. In short: copy a folder from `internal/theme/builtin/` to `~/.config/pufflauncher/themes/<name>/` and edit
 its `theme.toml`. Besides colors, fonts, images and the layout (`grid`, `spines`, `fronts` or `carousel`), the
 `[pane]` section places the info pane (`right`, `left`, `bottom` or `none`), sets its `size`, and picks which
-`sections` it shows, in order: `art`, `title`, `details`, `media`, `description`.
+`sections` it shows, in order: `art`, `title`, `details` (with the game's saves and save states), `media`, `description`.
 A `[background]` section sets a picture behind everything (`image`, `fit` = cover/contain/stretch/tile/center,
 `dim`), and can show the selected game's own fan art or screenshot behind the shelf (`game_art`), cross-fading as you move.
 
@@ -415,6 +419,7 @@ version. See [LICENSE](LICENSE); the licenses of the Go modules built into it ar
 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) (`make notices` regenerates it after a dependency changes).
 
 Bundled art and fonts keep their own licenses: the system pictures are listed with theirs in
-`internal/theme/systems/CREDITS.md`, and the fonts carry the SIL Open Font License next to them. pufflauncher is not
+`internal/theme/systems/CREDITS.md`, and the fonts carry the SIL Open Font License next to them. The list of
+systems comes from [ES-DE](https://gitlab.com/es-de/emulationstation-de) (MIT, `internal/library/ES-DE_LICENSE.txt`). pufflauncher is not
 affiliated with Nintendo, Sony, Sega or any other console maker; their names and logos are trademarks of their
 owners, used only to say which system is which. No games or BIOS files are included.
