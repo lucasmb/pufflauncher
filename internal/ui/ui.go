@@ -118,8 +118,9 @@ type app struct {
 
 	// theme rendering state
 	arts            map[string]*boxArt
-	infos           map[string]*gameInfo // side pane data, reloaded with art
-	infoLoading     bool                 // loadInfos is reading the open system's info
+	infos           map[string]*gameInfo      // side pane data, reloaded with art
+	saveFiles       func() []library.SaveFile // RetroArch's saves, listed the first time they are asked for; renewed with infos
+	infoLoading     bool                      // loadInfos is reading the open system's info
 	artCh           chan artResult
 	ahead           bool                   // artFor is preloading: see artLoads
 	extrasWant      atomic.Pointer[string] // the game loadExtras was last asked for: older asks are skipped
@@ -150,6 +151,7 @@ type app struct {
 	pv                   *preview
 	pvPaused             bool       // the preview on screen is paused; a new selection plays again
 	gal                  *gallery   // the media viewer, when open: see gallery.go
+	ask                  *resumeAsk // continue from a save or start over, before a game starts: see resume.go
 	artRect              [4]float64 // the pane's art frame (x, y, w, h) as last drawn; a click there opens the viewer
 	searchRect, sortRect [4]float64 // the header's search button and sort pill as last drawn, for clicks
 	// the selected box turned over (flipT 0 front .. 1 back), and the launch animation
@@ -404,6 +406,7 @@ func (a *app) applyTheme() {
 	a.scroll, a.scrollY = 0, 0
 	a.wallFor = [4]float64{} // repaint the wall in the new theme's colours
 	a.flipID = ""            // a new theme may not flip: start front side up
+	a.sortPresent()          // a theme may rename systems
 	a.snapCarousel()
 }
 
@@ -458,6 +461,10 @@ func (a *app) Update() error {
 	}
 	if a.now.Load()%60 == 0 { // about once a second
 		a.syncLib()
+	}
+	if a.ask != nil {
+		a.updateAsk(readNav())
+		return nil
 	}
 	if a.menu.open {
 		a.updateMenu()
@@ -662,6 +669,21 @@ func (a *app) launch() {
 			return
 		}
 	}
+	if s := library.Resume(g, o, a.lib.Saves(g, a.saveFiles())); s != nil {
+		switch a.cfg.Resume {
+		case "always":
+			o.Resume = s
+		case "off":
+		default:
+			a.ask = &resumeAsk{g: g, o: o, bin: bin, save: *s, yes: true, at: time.Now()}
+			return
+		}
+	}
+	a.start(g, o, bin)
+}
+
+// start plays g as o says. Caller holds a.mu.
+func (a *app) start(g library.Game, o library.LaunchOpts, bin string) {
 	if !a.busy.CompareAndSwap(false, true) {
 		return
 	}
@@ -677,6 +699,9 @@ func (a *app) launch() {
 		animEnd = animEnd.Add(time.Duration(a.th.Box.LaunchTime * float64(time.Second)))
 	}
 	a.status = trf("Starting %s…", g.Name)
+	if o.Resume != nil {
+		a.status = trf("Continuing %s…", g.Name)
+	}
 	var extra []string
 	if a.cfg.PlayFullscreen {
 		if !ebiten.IsFullscreen() {
@@ -711,6 +736,8 @@ func (a *app) launch() {
 		a.syncLib()                          // a terminal scan may have run while the game was played
 		if p := a.lib.Find(g.ID); p != nil { // what the launch learned; the rest may be newer on disk
 			p.LastPlayed, p.GameID, p.Name = g.LastPlayed, g.GameID, g.Name
+			delete(a.infos, g.ID) // it may have new saves
+			a.saveFiles = sync.OnceValue(library.SaveFiles)
 			a.reorder() // "recently played" order moves it up
 		}
 		if serr := a.lib.Save(); err == nil {

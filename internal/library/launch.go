@@ -34,6 +34,7 @@ type LaunchOpts struct {
 	// Args go before the game file (a known app's, see Apps).
 	Program string
 	Args    []string
+	Resume  *Save // the save to start from (see Resume); nil = as the emulator starts it
 }
 
 // CoreRunner, when set, plays every system with a RetroArch core named, not found, through
@@ -45,6 +46,10 @@ var CoreRunner string
 // name: offered next to the cores in settings. Command runs a chosen one as `<name> <game>`,
 // the game being its file, or for ScummVM its game id.
 var HostApps func(sys string) []string
+
+// HostCores, when set (with CoreRunner), lists the RetroArch cores the host has installed for
+// system sys, best first, by the names the host's RetroArch uses: offered in settings, and auto's choice.
+var HostCores func(sys string) []string
 
 // Standalone is the config.toml `emulators` value that plays a system with its own program.
 const Standalone = "standalone"
@@ -66,6 +71,8 @@ func Opts(c *config.Config, sys, id string) (o LaunchOpts, err error) {
 		// as the host can say which are installed but not which cores RetroArch has
 		case HostApps != nil && len(HostApps(sys)) > 0 && (len(Apps[sys]) > 0 || len(s.Cores) == 0):
 			o.RetroArch, o.Program = "", HostApps(sys)[0]
+		case HostCores != nil && len(HostCores(sys)) > 0:
+			o.Core = HostCores(sys)[0]
 		case len(s.Cores) > 0:
 			o.Core = s.Cores[0]
 		default:
@@ -160,12 +167,13 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 		}
 		return exec.Command(o.Program, content), noop, nil
 	}
+	ra := append(slices.Clone(o.Extra), resumeArgs(o.Resume, true)...) // RetroArch's arguments
 	switch sys := g.Sys(); {
 	case sys == DOS && g.Source == FromROM: // .zip / .dosz: DOSBox Pure only
 		if o.Core == "" {
 			return nil, nil, fmt.Errorf("%s is zipped: play it with the DOSBox Pure core (settings: Emulators)", filepath.Base(g.Path))
 		}
-		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, o.Extra...), noop, nil
+		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, ra...), noop, nil
 	case sys == DOS:
 		dir := g.Path
 		if g.Source == FromArchive {
@@ -183,12 +191,12 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 			return nil, nil, err
 		}
 		if o.Core != "" {
-			return scummvm.RetroArchCommand(o.RetroArch, o.Core, filepath.Join(dir, start), o.Extra...), noop, nil
+			return scummvm.RetroArchCommand(o.RetroArch, o.Core, filepath.Join(dir, start), ra...), noop, nil
 		}
 		cmd, err := dosboxCommand(o.Program, dir, start, slices.Contains(o.Extra, "--fullscreen"))
 		return cmd, noop, err
 	case sys != ScummVM && o.Core != "":
-		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, o.Extra...), noop, nil
+		return scummvm.RetroArchCommand(o.RetroArch, o.Core, g.Path, ra...), noop, nil
 	case sys != ScummVM:
 		// No o.Extra: standalone emulators each spell "fullscreen" their own way.
 		arg, err := GameArg(sys, g.Path)
@@ -197,7 +205,7 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 		}
 		return exec.Command(o.Program, append(slices.Clone(o.Args), arg)...), noop, nil
 	}
-	args := append(append([]string(nil), o.Extra...), g.Args...)
+	args := append(append(append([]string(nil), o.Extra...), g.Args...), resumeArgs(o.Resume, false)...)
 	if g.Source == FromTarget {
 		if o.Core != "" {
 			// The core reads targets from its own scummvm.ini, in RetroArch's system folder.
@@ -208,14 +216,11 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 			if err := os.WriteFile(hook, []byte(g.Path), 0o644); err != nil {
 				return nil, nil, err
 			}
-			return scummvm.RetroArchCommand(o.RetroArch, o.Core, hook, o.Extra...), noop, nil
+			return scummvm.RetroArchCommand(o.RetroArch, o.Core, hook, ra...), noop, nil
 		}
 		return scummvm.TargetCommand(bin, g.Path, args...), noop, nil
 	}
-	saves := g.SavePath
-	if saves == "" {
-		saves = filepath.Join(l.ConfDir, "saves", g.ID)
-	}
+	saves := l.saveDir(*g)
 	if err := os.MkdirAll(saves, 0o755); err != nil {
 		return nil, nil, err
 	}
@@ -233,7 +238,7 @@ func (l *Library) Command(bin string, g *Game, o LaunchOpts) (*exec.Cmd, func(),
 				return nil, err
 			}
 		}
-		return scummvm.RetroArchCommand(o.RetroArch, o.Core, f, o.Extra...), nil
+		return scummvm.RetroArchCommand(o.RetroArch, o.Core, f, ra...), nil
 	}
 	if g.Source == FromDir {
 		cmd, err := run(g.Path, g.GameID)

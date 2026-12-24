@@ -403,6 +403,9 @@ func (a *app) Draw(screen *ebiten.Image) {
 	if a.gal != nil {
 		a.drawGallery(canvas)
 	}
+	if a.ask != nil {
+		a.drawAsk(canvas)
+	}
 	if a.playing != nil {
 		a.drawLaunch(canvas, *a.playing)
 	}
@@ -451,8 +454,15 @@ func (a *app) drawBackground(dst *ebiten.Image) {
 	if a.bgCur != nil {
 		drawFit(dst, a.bgCur, "cover", t)
 	}
-	if bg.Dim > 0 && (a.bgImg != nil || a.overArt()) {
+	if bg.Dim > 0 && (a.bgImg != nil && a.opened || a.overArt()) { // the systems page shows the theme's picture as it is
 		vector.FillRect(dst, 0, 0, float32(a.w), float32(a.h), dim(black, uint8(255*bg.Dim)), false)
+	}
+	if !a.opened { // no game art to look at: a soft light in the theme's accent behind the systems
+		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+		op.GeoM.Scale(float64(a.w)*1.3/lampSize, float64(a.h)*1.3/lampSize)
+		op.GeoM.Translate(-float64(a.w)*0.15, -float64(a.h)*0.1)
+		op.ColorScale.ScaleWithColor(dim(th.Accent, 50))
+		dst.DrawImage(a.lamp(), op)
 	}
 }
 

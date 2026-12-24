@@ -194,20 +194,27 @@ func Logo(dir, sys string) string {
 		art.Lookup(filepath.Join(dir, sys), []string{logoName}, imageExts)) // where older versions kept it
 }
 
+// logoRegion is the region of the logo a system folder wants, for folders that are one region's
+// version of a system ScreenScraper lists once.
+var logoRegion = map[string]string{
+	"genesis": "us", "segacd": "us", "sega32xna": "us", "snesna": "us", "tg16": "us", "tg-cd": "us", "odyssey2": "us",
+	"megacd": "eu", "famicom": "jp", "sfc": "jp", "mark3": "jp", "megadrivejp": "jp", "megacdjp": "jp", "sega32xjp": "jp", "saturnjp": "jp",
+}
+
 const logoName = "system-logo" // older versions' <system>/system-logo.png
 
 // SystemLogos downloads ScreenScraper's logo ("wheel") into dir/<system>/system/ for each of systems
 // (folder names) that ScreenScraper has and that has none yet, with one list call for all of
 // them. It returns how many it got.
 func (s *ScreenScraper) SystemLogos(ctx context.Context, systems []string, dir string) (got int, err error) {
-	todo := map[int]string{}
+	todo := map[int][]string{} // by ScreenScraper id, which regional folders share (megadrive and genesis)
 	for _, sys := range systems {
 		id := library.SystemOf(sys).SSID
 		if id == library.SystemOf("mame").SSID && sys != "mame" {
 			continue // fbneo and arcade look games up among MAME's, but its logo isn't theirs
 		}
 		if id != 0 && Logo(dir, sys) == "" {
-			todo[id] = sys
+			todo[id] = append(todo[id], sys)
 		}
 	}
 	if len(todo) == 0 {
@@ -233,26 +240,24 @@ func (s *ScreenScraper) SystemLogos(ctx context.Context, systems []string, dir s
 		return 0, fmt.Errorf("ScreenScraper systems list: %w", err)
 	}
 	for _, sy := range resp.Response.Systemes {
-		sys, ok := todo[sy.ID]
-		if !ok {
-			continue
-		}
-		u := ""
-		for _, r := range append(slices.Clone(ssRegions), "") { // the world logo, else the nearest region's, else any
-			for _, m := range sy.Medias {
-				if m.Type == "wheel" && (m.Region == r || r == "") && u == "" {
-					u = m.URL
+		for _, sys := range todo[sy.ID] {
+			u := ""
+			for _, r := range append(append([]string{logoRegion[sys]}, ssRegions...), "any") { // its own region's logo, else the world one, else the nearest region's, else any
+				for _, m := range sy.Medias {
+					if m.Type == "wheel" && r != "" && (m.Region == r || r == "any") && u == "" {
+						u = m.URL
+					}
 				}
 			}
+			if u == "" {
+				continue
+			}
+			if _, err := download(ctx, u, filepath.Join(dir, sys, "system", "logo")); err != nil {
+				slog.Warn("system logo", "system", sys, "err", err)
+				continue
+			}
+			got++
 		}
-		if u == "" {
-			continue
-		}
-		if _, err := download(ctx, u, filepath.Join(dir, sys, "system", "logo")); err != nil {
-			slog.Warn("system logo", "system", sys, "err", err)
-			continue
-		}
-		got++
 	}
 	return got, nil // a failed logo is logged; the others still count
 }

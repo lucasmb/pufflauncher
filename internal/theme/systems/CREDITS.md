@@ -3,7 +3,8 @@
 Made by `go run ./tools/sysart` from the files listed in `tools/sysart/picks.txt`, all from Wikimedia Commons
 under the license shown (shrunk, background cleared, quantized). Console and company names and logos are
 trademarks of their owners, shown only to say which system is which; a public-domain logo is free of
-copyright, not of trademark.
+copyright, not of trademark. Each picture here is shared under its source's license (CC BY and CC BY-SA
+ones under that same license: https://creativecommons.org/licenses/).
 
 | Picture | Commons file | Author | License |
 |---|---|---|---|

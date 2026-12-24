@@ -28,6 +28,7 @@ import (
 type row struct {
 	label, value string
 	header       bool
+	icon         rune               // PromptFont picture before the label
 	ok           func()             // Enter / A
 	step         func(dir int)      // Left/Right: cycle a value
 	del          func()             // Delete / X: remove a folder
@@ -65,12 +66,14 @@ type menu struct {
 	langNames   map[string]string
 	customSys   string // system the Custom games page lists the games of
 	libChanged  bool   // custom games changed: save library.json on close
+	listN       int    // rows in the list of pages, which its panel is as tall as
 	setup       bool   // opened with no game folders: the Get started page is listed
 }
 
 // page is one settings page: the top list shows their titles.
 type page struct {
 	title string
+	icon  rune
 	rows  []row
 }
 
@@ -82,19 +85,21 @@ func (a *app) menuRows() []row {
 		m.page = 0
 		rows := []row{{label: tr("Sections"), header: true}}
 		for i, p := range pages {
-			rows = append(rows, row{label: p.title, value: "›", ok: func() {
+			rows = append(rows, row{label: p.title, icon: p.icon, value: "›", ok: func() {
 				m.page, m.sel, m.scroll = i+1, firstRow(pages[i].rows), 0
 			}})
 		}
 		rows = append(rows, row{label: "", header: true})
 		if TextInput != nil && a.opened { // no keyboard to type a search on
-			rows = append(rows, row{label: tr("Search"), value: a.query, ok: func() { a.closeMenu(); a.search() }})
+			rows = append(rows, row{label: tr("Search"), icon: '🖹', value: a.query, ok: func() { a.closeMenu(); a.search() }})
 		}
-		return append(rows,
-			row{label: tr("Rescan all systems"), ok: func() { a.closeMenu(); a.rescan("") }, hint: tr("Enter: find added and removed games · downloads nothing")},
-			row{label: tr("Close"), ok: a.closeMenu, hint: tr("Enter: save settings and close (also Esc / Tab)")},
-			row{label: tr("Quit pufflauncher"), ok: func() { a.closeMenu(); a.quit = true }},
+		rows = append(rows,
+			row{label: tr("Rescan all systems"), icon: '🖬', ok: func() { a.closeMenu(); a.rescan("") }, hint: tr("Enter: find added and removed games · downloads nothing")},
+			row{label: tr("Close"), icon: '💾', ok: a.closeMenu, hint: tr("Enter: save settings and close (also Esc / Tab)")},
+			row{label: tr("Quit pufflauncher"), icon: '🚪', ok: func() { a.closeMenu(); a.quit = true }},
 			row{label: "pufflauncher " + Version, header: true})
+		m.listN = len(rows)
+		return rows
 	}
 	return pages[m.page-1].rows
 }
@@ -231,11 +236,17 @@ func (a *app) menuPages() []page {
 			c.PlayFullscreen = !c.PlayFullscreen
 		}},
 	}...)
+	if library.CoreRunner == "" { // a host's RetroArch (Android) can't be told to load a state
+		rows = append(rows, row{label: tr("Continue from the latest save state"), value: "‹ " + tr(resumeNames[cmp.Or(c.Resume, "ask")]) + " ›",
+			hint: tr("←→: when a game's newest save is a save state (or a ScummVM save): ask, always continue from it, or start the game as usual"),
+			step: func(d int) { c.Resume = cycle(resumeModes, cmp.Or(c.Resume, "ask"), d) },
+			ok:   func() { c.Resume = cycle(resumeModes, cmp.Or(c.Resume, "ask"), 1) }})
+	}
 	var pages []page
 	if a.menu.setup { // until game folders are set: the rest repeats it
-		pages = append(pages, page{tr("Get started"), a.setupRows(lang)})
+		pages = append(pages, page{tr("Get started"), '⚑', a.setupRows(lang)})
 	}
-	pages = append(pages, page{tr("Appearance"), rows}, page{tr("Controls"), a.controlRows()})
+	pages = append(pages, page{tr("Appearance"), '🖼', rows}, page{tr("Controls"), '\u243c', a.controlRows()})
 
 	rows = a.dirRows(tr("Game folders (each holds scummvm/, dos/, snes/, psx/… as in ES-DE)"), &c.GameDirs, true)
 	rows = append(rows, a.dirRows(tr("Art folders (covers, spines)"), &c.AssetDirs, false)...)
@@ -253,10 +264,10 @@ func (a *app) menuPages() []page {
 				return err
 			}})
 
-	pages = append(pages, page{tr("Folders"), rows})
-	pages = append(pages, page{tr("Emulators"), a.emulatorRows()})
+	pages = append(pages, page{tr("Folders"), '🖴', rows})
+	pages = append(pages, page{tr("Emulators"), '🕹', a.emulatorRows()})
 	if library.CoreRunner == "" { // a host (Android) runs no shell commands
-		pages = append(pages, page{tr("Custom games"), a.customRows()})
+		pages = append(pages, page{tr("Custom games"), '📝', a.customRows()})
 	}
 
 	rows = []row{
@@ -352,7 +363,7 @@ func (a *app) menuPages() []page {
 		row{label: tr("Games (on disk)"), header: true},
 		row{label: trf("Rescan %s", cmp.Or(label(sys), tr("all systems"))), ok: func() { a.closeMenu(); a.rescan(sys) },
 			hint: tr("Enter: find added and removed games of the system picked above · downloads nothing")})
-	pages = append(pages, page{tr("Media and scraping"), append(rows, settings...)})
+	pages = append(pages, page{tr("Media and scraping"), '🖧', append(rows, settings...)})
 	return pages
 }
 
@@ -534,7 +545,10 @@ func (a *app) customRows() []row {
 	}
 	sys := m.customSys
 	if !slices.Contains(a.present, sys) {
-		sys = a.present[len(a.present)-1] // custom systems are listed last
+		sys = a.present[len(a.present)-1]
+		if n := len(a.cfg.CustomSystems); n > 0 {
+			sys = a.cfg.CustomSystems[n-1] // the newest custom system
+		}
 	}
 	var newGame string
 	rows = append(rows, row{label: tr("Custom games"), header: true},
@@ -614,8 +628,11 @@ func (a *app) coresOf(sys string) []string {
 	cs, ok := a.menu.cores[sys]
 	if !ok {
 		cs = scummvm.InstalledCores(library.SystemOf(sys).Cores)
-		if library.CoreRunner != "" { // the host can't see RetroArch's cores: offer them all
+		if library.CoreRunner != "" { // the host starts RetroArch: the cores it says are installed, else all it might have
 			cs = library.SystemOf(sys).Cores
+			if library.HostCores != nil {
+				cs = library.HostCores(sys)
+			}
 		}
 		a.menu.cores[sys] = cs
 	}
@@ -693,6 +710,12 @@ func coreName(p string) string {
 // artNames label theme.RingArts in settings.
 var artNames = map[string]string{"cover": n("Cover"), "box3d": n("3D box"), "disc": n("Cartridge / disc"), "logo": n("Title logo"),
 	"titlescreen": n("Title screen"), "marquee": n("Marquee")}
+
+// resumeModes are config.Resume's values, in settings order, and resumeNames their names.
+var (
+	resumeModes = []string{"ask", "always", "off"}
+	resumeNames = map[string]string{"ask": n("ask"), "always": n("always"), "off": n("off")}
+)
 
 func cycle(opts []string, cur string, d int) string {
 	i := max(slices.Index(opts, cur), 0)
@@ -982,8 +1005,13 @@ func (a *app) menuGeom() menuGeom {
 	th := a.th
 	pw := min(a.px(760), float64(a.w)-a.px(th.Pad*2))
 	top, bottom := a.px(th.Pad), float64(a.h)-a.px(th.Pad)
-	return menuGeom{px: (float64(a.w) - pw) / 2, pw: pw, top: top, bottom: bottom,
-		listTop: top + a.px(56), listBottom: bottom - a.px(70), lineH: a.px(th.FontSize * 2)}
+	lineH, head, foot := a.px(th.FontSize*2), a.px(56), a.px(70)
+	if a.menu.page == 0 { // the list of pages: roomier rows in a narrower panel no taller than they need
+		lineH, pw = a.px(th.FontSize*2.6), min(a.px(620), pw)
+		spare := max(bottom-top-head-foot-float64(a.menu.listN)*lineH, 0)
+		top, bottom = top+spare/2, bottom-spare/2
+	}
+	return menuGeom{px: (float64(a.w) - pw) / 2, pw: pw, top: top, bottom: bottom, listTop: top + head, listBottom: bottom - foot, lineH: lineH}
 }
 
 // menuMouse: hovering selects a row, the wheel moves through rows, a click does what Enter
@@ -1059,7 +1087,8 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 
 	g := a.menuGeom()
 	pw, px, top, bottom := g.pw, g.px, g.top, g.bottom
-	vector.FillRect(screen, float32(px), float32(top), float32(pw), float32(bottom-top), th.Panel, false)
+	fillRound(screen, px, top, pw, bottom-top, a.px(16), th.Panel)
+	strokeRound(screen, px, top, pw, bottom-top, a.px(16), a.px(1), dim(th.Accent, 0x40))
 	title := tr("Settings")
 	if pages := a.menuPages(); m.page > 0 && m.page <= len(pages) {
 		title += " › " + pages[m.page-1].title
@@ -1080,13 +1109,32 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 		if y+lineH < listTop || y > listBottom {
 			continue
 		}
-		if r.header {
-			a.drawText(clip, strings.ToUpper(r.label), a.small, px+a.px(20), y+a.px(10), th.Dim)
+		ty := y + (lineH-a.px(4)-a.px(th.FontSize*1.25))/2 // the text, in the middle of the row
+		if r.header {                                      // a small label and a hairline after it, as the info pane's headings
+			hx, ly := px+a.px(20), y+lineH/2
+			if r.label != "" {
+				l := strings.ToUpper(r.label)
+				lw, lh := measure(l, a.small)
+				a.drawText(clip, l, a.small, hx, ly-lh/2, th.Accent)
+				hx += lw + a.px(10)
+			}
+			if lw := px + pw - a.px(20) - hx; lw > 0 {
+				vector.FillRect(clip, float32(hx), float32(ly), float32(lw), float32(a.px(1)), dim(th.Accent, 0x40), false)
+			}
 			continue
 		}
 		if i == m.sel {
-			vector.FillRect(clip, float32(px+a.px(10)), float32(y), float32(pw-a.px(20)), float32(lineH-a.px(4)), th.TileSel, false)
-			vector.FillRect(clip, float32(px+a.px(10)), float32(y), float32(a.px(3)), float32(lineH-a.px(4)), th.Accent, false)
+			fillRound(clip, px+a.px(10), y, pw-a.px(20), lineH-a.px(4), a.px(8), th.TileSel)
+			fillRound(clip, px+a.px(10), y+lineH*0.2, a.px(4), lineH*0.6-a.px(4), a.px(2), th.Accent)
+		}
+		lx := px + a.px(24)
+		if r.icon != 0 {
+			s, col := a.px(th.FontSize*1.3), th.Dim
+			if i == m.sel {
+				col = th.Accent
+			}
+			drawIcon(clip, r.icon, lx+s/2+a.px(4), y+(lineH-a.px(4))/2, s, col)
+			lx += s + a.px(20)
 		}
 		label, value := r.label, r.value
 		if r.del != nil && value == "" {
@@ -1102,9 +1150,9 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 				label, value = value, ""
 			}
 		}
-		a.drawText(clip, label, a.font, px+a.px(24), y+a.px(6), th.Text)
+		a.drawText(clip, label, a.font, lx, ty, th.Text)
 		vw, _ := measure(value, a.font)
-		a.drawText(clip, value, a.font, px+pw-a.px(24)-vw, y+a.px(6), th.Dim)
+		a.drawText(clip, value, a.font, px+pw-a.px(24)-vw, ty, th.Dim)
 		if r.slide != nil {
 			x0, x1 := g.slider()
 			cy, bh, kx := y+(lineH-a.px(4))/2, a.px(6), x0+(x1-x0)*r.frac
@@ -1143,7 +1191,7 @@ func (a *app) drawMenu(screen *ebiten.Image) {
 
 func emulatorHint(host bool) string {
 	if host {
-		return tr("←→: auto, a RetroArch core, or an installed emulator app")
+		return tr("←→: auto, an installed RetroArch core (one shows once it has been played or updated in RetroArch), or an installed emulator app")
 	}
 	return tr("←→: auto, the standalone program below, an installed RetroArch core or emulator app")
 }

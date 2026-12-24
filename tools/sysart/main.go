@@ -211,7 +211,8 @@ func writeCredits(path string, credits map[string]info, used map[string][]string
 		"Made by `go run ./tools/sysart` from the files listed in `tools/sysart/picks.txt`, all from Wikimedia Commons\n" +
 		"under the license shown (shrunk, background cleared, quantized). Console and company names and logos are\n" +
 		"trademarks of their owners, shown only to say which system is which; a public-domain logo is free of\n" +
-		"copyright, not of trademark.\n\n| Picture | Commons file | Author | License |\n|---|---|---|---|\n")
+		"copyright, not of trademark. Each picture here is shared under its source's license (CC BY and CC BY-SA\n" +
+		"ones under that same license: https://creativecommons.org/licenses/).\n\n| Picture | Commons file | Author | License |\n|---|---|---|---|\n")
 	files := make([]string, 0, len(credits))
 	for f := range credits {
 		files = append(files, f)
